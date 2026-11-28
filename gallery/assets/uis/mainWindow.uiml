@@ -1,4 +1,4 @@
-<bubble::Window>
+<bubble::Window icon=QIcon(assets('icon.png')) title='Bubble UI Gallery'>
     <bubble::Window.backdrop>
         <defineBackdrop name="myBackDrop">
             <backdropConfig config="bg" theme="light" />
@@ -8,16 +8,13 @@
         </defineBackdrop>
         <useBackdrop backdrop="thin" />
     </bubble::Window.backdrop>
-    <bubble::Window.titlebar_content>
+    <bubble::Window.titlebar height=48>
         <layout direction="h">
-            <QPushButton style="accent-fore noBg" args=['Mode: Thin'] />
-            <QPushButton style="accent" args=['Accent Button!'] signals={'clicked': lambda: print('clicked!')} />
+            <QLineEdit />
         </layout>
-    </bubble::Window.titlebar_content>
+    </bubble::Window.titlebar>
     <content>
-        <layout direction="v">
-            <QPushButton style="accent-fore noBg" args=['Mode: Thin'] />
-            <QPushButton style="accent" args=['Accent Button!'] />
-        </layout>
+        <bubble::NavigationView>
+        </bubble::NavigationView>
     </content>
 </bubble::Window>

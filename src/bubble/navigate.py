@@ -71,14 +71,20 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QAbstractScrollArea,
+    QAbstractSlider,
+    QAbstractSpinBox,
     QApplication,
+    QComboBox,
     QFrame,
     QGraphicsOpacityEffect,
     QLabel,
     QLayout,
+    QLineEdit,
     QScrollArea,
     QScrollBar,
     QSizePolicy,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
@@ -6624,6 +6630,43 @@ class SystemMenu(QWidget):
             painter.fillPath(shadow_path, QColor(0, 0, 0, alpha))
 
 
+#: 标题栏里默认“要吃鼠标”的控件类型：点击、输入、展开、拖动滑块的控件
+#: 自动把命中测试交回 Qt；纯展示控件（QLabel / 占位 / 布局容器）继续作为
+#: 标题栏拖动区。显式 ``titlebarInteractive`` 属性优先于这里的类型判断。
+_TITLEBAR_INTERACTIVE_TYPES = (
+    QAbstractButton,
+    QLineEdit,
+    QComboBox,
+    QAbstractSpinBox,
+    QAbstractSlider,
+    QTabBar,
+    QAbstractScrollArea,
+)
+
+
+def _titlebar_widget_is_interactive(widget: QWidget) -> bool:
+    """标题栏里的某个控件是否需要自己处理鼠标事件。
+
+    命中测试从鼠标下的最深子控件往上找：链路上只要有一个“交互控件”，该点
+    就按客户区（``client``）处理，交给 Qt 派发点击 / 输入 / 滚动；否则按
+    标题栏（``caption``）处理，交给系统拖动 / 双击最大化。
+
+    * ``setProperty("titlebarInteractive", True)``：强制交互（自绘控件、
+      没有焦点策略的控件用这个）；
+    * ``setProperty("titlebarInteractive", False)``：强制当作拖动区；
+    * 未设置时按控件类型 / 焦点策略判断：按钮、输入框、下拉框、数字框、
+      滑块、标签页、滚动区以及任何可聚焦控件都算交互控件。
+    """
+    explicit = widget.property("titlebarInteractive")
+    if explicit is not None:
+        return bool(explicit)
+    if widget.testAttribute(Qt.WA_TransparentForMouseEvents):
+        return False
+    if isinstance(widget, _TITLEBAR_INTERACTIVE_TYPES):
+        return True
+    return widget.focusPolicy() != Qt.NoFocus
+
+
 class TitleBar(QWidget):
     """Windows 11 风格标题栏：图标 + 标题 + 最小化/最大化/关闭。
 
@@ -6652,9 +6695,11 @@ class TitleBar(QWidget):
 
     自定义控件
     --------
-    标题栏里放置的按钮/输入框等控件默认会被当作“拖动区”。
-    需要响应鼠标的控件请设置 ``widget.setProperty("titlebarInteractive", True)``，
-    命中测试会把该区域交回 Qt。
+    标题栏里放置的按钮 / 输入框 / 下拉框 / 数字框 / 滑块 / 标签页 / 滚动区
+    会自动响应鼠标（命中测试按客户区处理，点击不会被系统当成拖动）。
+    其它需要鼠标事件的自绘控件请设置
+    ``widget.setProperty("titlebarInteractive", True)``；反过来想让某个控件
+    所在的区域继续作为标题栏拖动区，把它设为 ``False``。
 
     标题区 / 自定义区
     ----------------
@@ -7706,7 +7751,8 @@ class TitleBar(QWidget):
 
         position 为标题栏本地坐标（逻辑像素）；不在标题栏内返回 None。
         被 ``removeControls()`` 移除的按钮不再返回对应角色，原来的位置
-        按普通标题栏处理（返回 ``caption``）。
+        按普通标题栏处理（返回 ``caption``）。鼠标落在按钮 / 输入框等交互
+        控件上返回 ``client``，其余空白区域返回 ``caption``（交给系统拖动）。
         """
         rect = QRectF(self.rect())
         if not rect.contains(position):
@@ -7722,7 +7768,7 @@ class TitleBar(QWidget):
 
         widget = self.childAt(position.toPoint())
         while widget is not None and widget is not self:
-            if widget.property("titlebarInteractive"):
+            if _titlebar_widget_is_interactive(widget):
                 return "client"
             widget = widget.parentWidget()
 

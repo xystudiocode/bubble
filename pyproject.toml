@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bubbleUI"
-version = "0.5.3a8"
+version = "0.5.3a9"
 description = ""
 readme = { file = "README.md", content-type = "text/markdown" }
 authors = [

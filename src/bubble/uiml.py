@@ -346,19 +346,19 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
         window.setMinimumSize(ui_data.get('minWidth', 0), ui_data.get('minHeight', 0))
         window.setMaximumSize(ui_data.get('maxWidth', 100000), ui_data.get('maxHeight', 100000))
 
-        title_content = _find_key(ui_data.get('content', []), 'bubble::Window.titlebar_content')
+        title_content = _find_key(ui_data.get('content', []), 'bubble::Window.titlebar')
         title_length = len(title_content)
 
         if title_length > 1:
-            raise uiml.UIMLException(f'Duplicate key: bubble::Window.titlebar_content (Find {len(title_length)} times)')
+            raise uiml.UIMLException(f'Duplicate key: bubble::Window.titlebar (Find {len(title_length)} times)')
         elif title_length == 1:
             title_content_list = title_content[0].get('content', [])
 
             if len(title_content_list) > 1:
-                raise uiml.UIMLException('The component "bubble::MainWindow.titlebar_content" must have zero or one child component')
+                raise uiml.UIMLException('The component "bubble::MainWindow.titlebar" must have zero or one child component')
 
-            window.title_bar.custom_layout.addLayout(uiml.UIMLLayout(uiml.compile_ui(title_content_list[0])).show())
-            print(uiml.UIMLLayout(uiml.compile_ui(title_content_list[0])).show())
+            _add_smart(window.title_bar.custom_layout, uiml.UIMLLayout(uiml.compile_ui(title_content_list[0])).show())
+            window.title_bar.set_title_bar_height(title_content[0].get('height', 32))
 
         ui_content = _find_key(ui_data.get('content', []), 'content')
         ui_length = len(ui_content)
@@ -370,17 +370,30 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
 
             if len(ui_content_list) > 1:
                 raise uiml.UIMLException('The component "bubble::MainWindow.content" must have zero or one child component')
-            
+
             widget = uiml.UIMLLayout(uiml.compile_ui(ui_content_list[0])).show()
-            _add_smart(window.body_layout, widget)
+            
+            if ui_content_list[0]['type'] == 'bubble::NavigationView':
+                window.title_bar.initNavigationView(widget) # 特殊操作
+            else:
+                _add_smart(window.body_layout, widget)
 
         return {
             'name': ui_data.get('name'),
             'content': window
         }
     elif ui_data['type'] == 'bubble::NavigationView':
-        ui_items = ui_data['content']
-        print(ui_items)
+        navigation_view = NavigationView()
+        
+        return {
+            'name': ui_data.get('name'),
+            'content': navigation_view
+        }
+
+def _load_navigationView(window: TitleBarWindow, ui_data, namespace, additional):
+    print(ui_data)
+
+    window.title_bar.initNavigationView(NavigationView())
     
 class BubbleLayout(uiml.UIMLLayout):
     def __init__(self, list=None):

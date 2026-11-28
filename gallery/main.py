@@ -15,6 +15,16 @@ def assets(*path):
         raise FileNotFoundError(f'Path {path} is not exist.')
     return path
 
+def _home_layout():
+    layout = QVBoxLayout()
+    title = QLabel('Hello!你好！')
+    title.setStyleSheet('font: "Segoe UI";font-size: 36px;font-weight: 600')
+
+    layout.addWidget(title)
+    layout.addStretch(0)
+
+    return layout
+
 CWD = Path(__file__).parent.resolve()
 
 i18n = i18nManager()
@@ -29,6 +39,13 @@ def main() -> int:
 
     manager = ColorModeManager()
     window = init_window(assets('uis/mainWindow.uiml'), manager)
+
+    nav_view = window.title_bar._nav_view
+    home = nav_view.addNavItem('\uE80F', 'Home', _home_layout())
+    home_id = home.index
+    i18n.bind(home, 'navagtion.home', 'setName')
+
+    nav_view.setSelectedNavItem(home_id)
 
     window.show()
     return app.exec()
