@@ -6,77 +6,100 @@
 不需要再调用 uiml.enable_namespace_api() / uiml.set_namespace()。
 '''
 import uiml
-from .i18n import get_lang
+import os
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QWidget, QLayout, QLayoutItem
+from PySide6.QtCore import Qt
+
+from .i18n import i18nManager
 
 from .widgets import ToggleSwitch, UnitInputLayout
-from .cards import Expander, PressableRow, create_expander_row, Card, ContentCard
-from .icon import FontIcon # 这些都是我这个项目中的函数，别管
+from .cards import Expander, PressableRow, create_expander_row, Card, ContentCard, _add_smart
+from .navigate import NavigationView, TitleBarWindow, apply_glass_theme
+from .icon import FontIcon
+from .color_manager import ColorModeManager
+from .glasskit.config import backdrop
 
-from typing import Any
+from typing import Any, Optional
+
+class BubbleWindow(TitleBarWindow):
+    """自定义标题栏 + 窗口级玻璃：整窗接入 ColorModeManager。"""
+
+    def __init__(self, title: str = "Bubble UI Window", icon: Optional[QIcon] = None,
+                 parent=None, *, height: Optional[int] = None,
+                 native_caption: bool = True,
+                 dark: Optional[bool] = None, auto_theme: bool = True,
+                 rounded: bool = True,
+                 glass_backdrop=None):
+        super().__init__(
+            title=title,
+            icon=icon,
+            parent=parent,
+            height=height,
+            native_caption=native_caption,
+            dark=dark,
+            auto_theme=auto_theme,
+            rounded=rounded,
+            glass_backdrop=glass_backdrop,
+        )
+
+        self._manager: Optional[ColorModeManager] = None
+
+    def _on_theme_changed(self, dark: bool) -> None:
+        self._apply_color_theme()
+
+    def _apply_color_theme(self) -> None:
+        """重建 QSS / 玻璃 / 标题栏配色。"""
+        # 按当前主题切换玻璃的 _dark / _light 变体，并刷新窗口玻璃。
+        if self._manager is None:
+            return
+
+        apply_glass_theme(self._manager.is_dark())
+        self._apply_glass()
+        self.update()
+
+    def _apply_glass(self) -> None:
+        """应用整窗玻璃（无侧边栏时内容区与标题栏是同一块玻璃）。"""
+        self.setGlassBackdrop(backdrop.defaultConfig)
 
 __all__ = [
     'register_parser', 'widget_replacer', 'widget_parser', 'layout_parser',
-    'uiml.UIMLLayout', 'BubbleLayout',
+    'uiml.UIMLLayout', 'BubbleLayout', 'load_layout', 'BubbleWindow'
 ]
 
-_STRETCH_TYPE = 'stretch' # <stretch stretch=n> 伸缩占位组件的标签名
-_STRETCH_KEY = 'stretch_item' # UIMLLayout 字典树中标记伸缩占位组件的键
-
-# 解析阶段已消费的键，注册后由 Parser API 自动从结果中移除，不再传给 UIMLLayout 的字典树
-used_widget_key = ['show_if']
-used_layout_key = ['show_if', 'pressed']
+# 解析阶段由 bubble 消费、需要从结果中移除的布局字段
+used_widget_key = []
+used_layout_key = ['pressed']
 
 def widget_replacer(ui_data: str):
     '''
     替换UI中的widget，使用函数式返回
+
+    ``!lang <id>``：取当前语言的文本。
+    ``!lang <id> <section>``：取指定分区的文本。
     '''
     if not isinstance(ui_data, str):
         return ui_data # 如果不是字符串，直接返回原始数据 
     if ui_data.startswith('!lang '):
-        if len(ui_data.split(' ')) == 2:
-            return get_lang(ui_data.split(' ')[1]) # 语言解析
-        else:
-            return get_lang(ui_data.split(' ')[1], source=globals()[ui_data.split(' ')[2]]) # 语言解析
-    else:
-        return uiml.default_replacer(ui_data) # 交由uiml进行替换
+        parts = ui_data.split()
+        if len(parts) < 2:
+            return ""
+        if len(parts) == 2:
+            return i18nManager().get(parts[1]) # 语言解析
+        return i18nManager().get(parts[1], section=parts[2]) # 指定分区
 
-def _is_stretch(ui_data):
-    '''判断子组件是否为 <stretch stretch=n> 伸缩占位组件'''
-    return isinstance(ui_data, dict) and ui_data.get('type') == _STRETCH_TYPE
-
-def _compile_stretch(ui_data):
-    '''编译伸缩占位组件，返回 UIMLLayout 可识别的伸缩标记'''
-    if not ui_data.get('show_if', True):
-        return None
-    stretch = ui_data.get('stretch', 1)
-    return {'name': ui_data.get('name', _STRETCH_TYPE), _STRETCH_KEY: True, 'stretch': stretch if isinstance(stretch, int) else 1}
-
-def _compile_content(ui_data, namespace, additional_value, allow_stretch=True):
-    '''顺序编译布局的子组件，<stretch> 在 u 模式下禁用'''
+def _compile_children(ui_data, namespace, additional_value):
+    '''顺序编译 u 布局的子组件；u 模式下不支持 <stretch> 伸缩占位'''
     compiled_list = []
     for item in ui_data.get('content', []):
-        if _is_stretch(item):
-            compiled = _compile_stretch(item) if allow_stretch else None
-        else:
-            compiled = uiml.compile_ui(item, namespace, additional=additional_value) # 递归解析
-        if compiled is None or compiled is uiml.NoPaint:
-            continue
+        compiled = uiml.compile_ui(item, namespace, additional=additional_value) # 递归解析
+        if compiled is None or compiled is uiml.NoPaint or uiml.is_stretch(compiled):
+            continue # 跳过 NoPaint 与伸缩占位组件
         compiled_list.append(compiled)
     return compiled_list
 
-def _parse_layout(ui_data: dict[str, Any], namespace, additional_value):
-    '''
-    解析普通布局，等价于 uiml.default_layout_parser，额外支持 <stretch stretch=n> 子组件
-    '''
-    other_values = {k: v for k, v in ui_data.items() if k not in ('name', 'direction', 'content', 'stretch')}
-    return {'name': ui_data.get('name'), 'direction': ui_data.get('direction'), 'content': _compile_content(ui_data, namespace, additional_value), 'stretch': ui_data.get('stretch', False), **other_values}
-
-
 def layout_parser(ui_data: dict[str, Any], namespace=None, additional=None):
     additional_value = additional if additional is not None else {} # 额外参数
-    if not ui_data.get('show_if', True):
-        return uiml.NoPaint # 不绘制，也不继续回退到其他解析器
-    ui_data = {k: v for k, v in ui_data.items() if k not in used_layout_key} # 已消费的键不传给 UIMLLayout
     if ui_data.get('direction').lower() == 'u':
         # 索引0 -- 字
         # 索引1 -- 输入框
@@ -86,11 +109,9 @@ def layout_parser(ui_data: dict[str, Any], namespace=None, additional=None):
         return {
             'name': ui_data.get('name'), 'direction': ui_data.get('direction'), 
             "texts": ui_data['content'][0]['values'], 
-            'inputs': _compile_content(inputs, namespace, additional_value, allow_stretch=False), 
-            'combos': _compile_content(combos, namespace, additional_value, allow_stretch=False)
+            'inputs': _compile_children(inputs, namespace, additional_value), 
+            'combos': _compile_children(combos, namespace, additional_value)
         }
-
-    return _parse_layout(ui_data, namespace, additional_value) # 支持 <stretch> 的布局解析
 
 def _move_content(d):
     '''移动 content，同义转换'''
@@ -104,13 +125,19 @@ def _move_content(d):
         d.setdefault(key, item.get("content"))  # 根里已有同名键时不覆盖
     return d
 
+def _find_key(d: list[dict], key: str) -> list[dict]:
+    '''根据一个key，寻找所有d['type']为key的字典'''
+    out = [] # 输出列表
+
+    for value in d:
+        if value.get('type') == key:
+            out.append(value)
+    return out
+
 def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
     from PySide6.QtCore import QEasingCurve
 
     additional_value = additional if additional is not None else {} # 额外参数
-    show_value = ui_data.get('show_if', True)
-    if not show_value:
-        return uiml.NoPaint # 不绘制，也不继续回退到其他解析器
 
     if ui_data['type'] == 'bubble::Expander':
         _move_content(ui_data)
@@ -279,8 +306,81 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
             'name': ui_data.get('name'), 
             'content': widget
         }
+    elif ui_data['type'] == 'bubble::Window':
+        icon=ui_data.get('icon', None)
+        if isinstance(icon, QIcon):
+            icon_show = icon
+        elif isinstance(icon, str):
+            if os.path.exists(icon):
+                icon_show = QIcon(icon)
+            else:
+                icon_show = QIcon()
+                print(f'Warning: icon path {icon} not found, use empty icon.')
+        elif icon is None:
+            icon_show = QIcon()
+        else:
+            raise uiml.UIMLException(f'Invaild "icon" type: choose from "str" or "QIcon", got {type(icon)}')
 
-    return uiml.default_widget_parser(ui_data, namespace, additional_value) # 交由 uiml 进行处理
+        window = BubbleWindow(
+            title=ui_data.get('title', 'Bubble UI Window'),
+            icon=icon_show
+        )
+
+        _backdrop = _find_key(ui_data.get('content', []), 'bubble::Window.backdrop')
+        if len(_backdrop) > 1:
+            raise uiml.UIMLException(f'Duplicate key: bubble::Window.backdrop (Find {len(_backdrop)} times)')
+
+        if not _backdrop:
+            glass_backdrop = None
+        else:
+            backdrops = _find_key(_backdrop[0].get('content'), 'useBackdrop')        
+            if len(backdrops) > 1:
+                raise uiml.UIMLException(f'Duplicate key: bubble::MainWindow.backdrop.useBackdrop (Find {len(backdrops)} times)')
+            glass_backdrop = backdrops[0].get('backdrop', 'normal')
+
+        backdrop.useConfig(glass_backdrop)
+
+        window.setWindowIcon(icon_show)
+
+        window.setGeometry(0, 0, ui_data.get('width', 1900), ui_data.get('height', 800))
+        window.setMinimumSize(ui_data.get('minWidth', 0), ui_data.get('minHeight', 0))
+        window.setMaximumSize(ui_data.get('maxWidth', 100000), ui_data.get('maxHeight', 100000))
+
+        title_content = _find_key(ui_data.get('content', []), 'bubble::Window.titlebar_content')
+        title_length = len(title_content)
+
+        if title_length > 1:
+            raise uiml.UIMLException(f'Duplicate key: bubble::Window.titlebar_content (Find {len(title_length)} times)')
+        elif title_length == 1:
+            title_content_list = title_content[0].get('content', [])
+
+            if len(title_content_list) > 1:
+                raise uiml.UIMLException('The component "bubble::MainWindow.titlebar_content" must have zero or one child component')
+
+            window.title_bar.custom_layout.addLayout(uiml.UIMLLayout(uiml.compile_ui(title_content_list[0])).show())
+            print(uiml.UIMLLayout(uiml.compile_ui(title_content_list[0])).show())
+
+        ui_content = _find_key(ui_data.get('content', []), 'content')
+        ui_length = len(ui_content)
+
+        if ui_length > 1:
+            raise uiml.UIMLException(f'Duplicate key: bubble::MainWindow.content (Find {len(ui_length)} times)')
+        elif ui_length == 1:
+            ui_content_list = ui_content[0].get('content', [])
+
+            if len(ui_content_list) > 1:
+                raise uiml.UIMLException('The component "bubble::MainWindow.content" must have zero or one child component')
+            
+            widget = uiml.UIMLLayout(uiml.compile_ui(ui_content_list[0])).show()
+            _add_smart(window.body_layout, widget)
+
+        return {
+            'name': ui_data.get('name'),
+            'content': window
+        }
+    elif ui_data['type'] == 'bubble::NavigationView':
+        ui_items = ui_data['content']
+        print(ui_items)
     
 class BubbleLayout(uiml.UIMLLayout):
     def __init__(self, list=None):
@@ -309,56 +409,24 @@ class BubbleLayout(uiml.UIMLLayout):
                     return found
         return super().subelement_finder(current, next)
     
-    def return_layout(self, layout):
-        return layout, 'layout', 0
-
     def extend_layout(self, list_info):
         if list_info['direction'].lower() == 'u':
             layout = UnitInputLayout()
             for text, input, combo in zip(list_info['texts'], list_info['inputs'], list_info['combos']):
                 if text.startswith('!lang '): # 语言解析
-                    text = get_lang(text[6:])
+                    text = i18nManager().get(text[6:].strip())
                 layout.addUnitRow(text, input['content'], combo['content'])
-            return layout, 'layout', 0
+            return layout, 'layout'
         else:
             return super().extend_layout(list_info) # 未知方向交给 uiml 抛出 UIMLException
-            
-    def adder(self, widget_info):
-        return (widget_info[0], ), {'stretch': widget_info[2]}
-    
-    def add_layout(self, list_content: dict, layout: uiml.QLayout):
-        draw_on_end = list_content.get('stretch_place', 'end') == 'end' # 是否在布局末尾绘制拉伸
-        if not draw_on_end: # 在布局前绘制拉伸
-            self._add_stretch(list_content, layout) # 添加伸缩
-        self._for_loop(list_content, layout) # 递归绘制子布局
-        if draw_on_end: # 在布局末尾绘制拉伸
-            self._add_stretch(list_content, layout) # 添加伸缩
-        return self.return_layout(layout)
-
-    def _for_loop(self, list_content, layout):
-        for item in list_content['content']:
-            if item.get(_STRETCH_KEY): # <stretch stretch=n>，相当于在此处 AddStretch(n)
-                layout.addStretch(item.get('stretch', 1))
-                continue
-            widget = self.draw_layout(item)
-            if widget is uiml.NoPaint: # 该节点不绘制
-                continue
-            if widget[1] == 'widget':
-                func = layout.addWidget
-            elif widget[1] == 'layout':
-                func = layout.addLayout
-            else:
-                raise ValueError('Content must be a widget or a layout')
-            adder = self.adder(widget)
-            func(*adder[0], **adder[1])
-            
+        
     def extend_widget(self, widget_info):
-        widget = super().extend_widget(widget_info)
-        if widget is uiml.NoPaint: # 该组件不绘制
-            return uiml.NoPaint
-        widget = list(widget)
-        widget.append(widget_info.get('stretch', 0))
-        return tuple(widget)
+        if default_i18n is not None:
+            for d in widget_info.get('lang_binds', []):
+                if 'id' not in d:
+                    raise uiml.UIMLException('The value "lang_binds" must have key "id".')
+                default_i18n.bind(widget_info['content'], d['id'], d.get('setter'), section=d.get('section')) # 绑定组件
+        return super().extend_widget(widget_info)
 
 # 注册到 uiml 的解析器/字段列表；reset=True 时需要能移除后重新注册
 _PARSER_ITEMS = (
@@ -374,25 +442,27 @@ _USED_KEY_ITEMS = (
 )
 
 _registered = False
+default_i18n: i18nManager | None = None
 
-
-def register_parser(reset: bool = False):
+def register_parser(i18n: i18nManager | None = None, reset: bool = False):
     '''
     一键注册本项目对 uiml 的全部扩展（新版 Parser API）。
 
     注册内容：
     - `ParserEnum.replacer`：`widget_replacer`（`!lang` 语言替换）
     - `ParserEnum.widget_parser`：`widget_parser`（bubble:: 组件）
-    - `ParserEnum.layout_parser`：`layout_parser`（支持 `u` 方向与 `<stretch>`）
+    - `ParserEnum.layout_parser`：`layout_parser`（`u` 方向布局；其余交给 uiml 默认解析器）
     - `ParserEnum.uiml_class`：`uiml.UIMLLayout`（自定义渲染类）
-    - `UsedKeyEnum.widget` / `UsedKeyEnum.layout`：`show_if`、`pressed` 等自定义字段
+    - `UsedKeyEnum.layout`：`pressed` 等 bubble 自定义布局字段
+
+    `show_if` 与 `<stretch>` 由 uiml 内置解析器处理，这里不再重复注册。
 
     参数:
         reset: 为 `True` 时先恢复 uiml 的默认解析器和字段列表，再重新注册；
                默认为 `False`，只注册一次。
 
     用法:
-        from .old import register_parser
+        from bubble.uiml import register_parser
 
         register_parser()
 
@@ -402,7 +472,9 @@ def register_parser(reset: bool = False):
         不能与旧版 Namespace API 混用，请勿再调用
         `uiml.enable_namespace_api()` / `uiml.set_namespace(...)`。
     '''
-    global _registered
+    global _registered, default_i18n
+
+    default_i18n = i18n
 
     if uiml.namespace_api_enabled:
         raise RuntimeError(
@@ -425,3 +497,18 @@ def register_parser(reset: bool = False):
         uiml.add_used_key(enum, keys)
 
     _registered = True
+
+def load_layout(file_path):
+    '''Easy add layout.'''
+    return uiml.UIMLLayout(uiml.compile_ui_file(file_path)).show()
+
+def init_window(file_path: str, manager: ColorModeManager):
+    window = load_layout(file_path)
+    if not isinstance(window, BubbleWindow):
+        raise TypeError('`init_window` function must use bubble.navigation.TitleBarMainWindow()')
+
+    window._manager = manager
+    manager.theme_changed.connect(window._on_theme_changed)
+    window._apply_color_theme()
+
+    return window

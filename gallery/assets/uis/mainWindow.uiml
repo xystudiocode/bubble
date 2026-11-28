@@ -1,0 +1,23 @@
+<bubble::Window>
+    <bubble::Window.backdrop>
+        <defineBackdrop name="myBackDrop">
+            <backdropConfig config="bg" theme="light" />
+            <backdropConfig config="bg" theme="dark" />
+            <backdropConfig config="sidebar" theme="dark" />
+            <backdropConfig config="sidebar" theme="light" />
+        </defineBackdrop>
+        <useBackdrop backdrop="thin" />
+    </bubble::Window.backdrop>
+    <bubble::Window.titlebar_content>
+        <layout direction="h">
+            <QPushButton style="accent-fore noBg" args=['Mode: Thin'] />
+            <QPushButton style="accent" args=['Accent Button!'] signals={'clicked': lambda: print('clicked!')} />
+        </layout>
+    </bubble::Window.titlebar_content>
+    <content>
+        <layout direction="v">
+            <QPushButton style="accent-fore noBg" args=['Mode: Thin'] />
+            <QPushButton style="accent" args=['Accent Button!'] />
+        </layout>
+    </content>
+</bubble::Window>

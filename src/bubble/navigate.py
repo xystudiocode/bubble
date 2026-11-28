@@ -39,6 +39,7 @@ from enum import Enum, auto
 from typing import Callable
 
 from .icon import FontIcon, _FONT_FAMILIES
+from .i18n import i18nManager
 
 from PySide6.QtCore import (
     QAbstractAnimation,
@@ -72,6 +73,7 @@ from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
     QFrame,
+    QGraphicsOpacityEffect,
     QLabel,
     QLayout,
     QScrollArea,
@@ -82,15 +84,17 @@ from PySide6.QtWidgets import (
 )
 
 from typing import Optional
+import weakref
 from .glasskit import (
-    BUBBLE_BACKGROUND_NORMAL,
-    BUBBLE_SIDEBAR_NORMAL,
+    BackdropConfig,
     FrostStyle,
     blur_qimage,
+    opaque_tint,
     paint_frost_overlay,
     rounded_path,
 )
-from .glasskit.glass import GlassWindowBase
+from .glasskit import config as glass_config
+from .glasskit.glass import GlassBackdrop, GlassWindowBase
 
 from PySide6.QtWidgets import *
 from PySide6.QtCore import *
@@ -148,13 +152,26 @@ SCROLLBAR_COLOR = "#9f9f9f"
 TOOLTIP_BG = "#2d2d2d"
 TOOLTIP_TEXT = "#ffffff"
 TOOLTIP_RADIUS = 8
-TOOLTIP_PADDING = 12
+#: 气泡内边距：水平（左/右）与垂直（上/下）分开配置。
+TOOLTIP_PADDING_X = 8
+TOOLTIP_PADDING_Y = 6
 TOOLTIP_FONT_SIZE = 14
 TOOLTIP_DELAY_MS = 1000
 TOOLTIP_FADE_MS = 250
+#: 提示气泡**中心**相对鼠标的位置：水平居中、鼠标上方 24px。
 TOOLTIP_OFFSET_X = 0
-TOOLTIP_OFFSET_Y = -20
-TOOLTIP_SHADOW = 16
+TOOLTIP_OFFSET_Y = -36
+#: 软阴影的外扩半径（同时是提示窗口留白）。
+TOOLTIP_SHADOW = 12
+#: 软阴影层数与透明度：``alpha = 基础值 + 层序号 * 步进``。整体比系统菜单轻很多，
+#: 避免在深色界面上出现一圈发灰的重阴影。
+TOOLTIP_SHADOW_STEPS = 10
+TOOLTIP_SHADOW_ALPHA = 2.0
+TOOLTIP_SHADOW_ALPHA_STEP = 0.8
+#: 指针在计时期间允许的抖动半径（逻辑像素）。鼠标从控件外滑入时，系统会在
+#: 进入点之后继续派发若干 Move 事件；只有移动超过这个距离才算“真的在动”，
+#: 否则提示会永远等不到计时结束（视觉上就是“悬浮了弹不出来”）。
+TOOLTIP_MOVE_TOLERANCE = 4
 
 
 SELECTED_BG = "#2d2d2d"
@@ -188,38 +205,101 @@ SETTINGS_TOP_MARGIN = 12
 GEAR_PRESS_MS = 150
 GEAR_SPIN_MS = 650
 
-#: 侧边栏常态玻璃。
-SIDEBAR_GLASS = BUBBLE_SIDEBAR_NORMAL.copy()
+# ---------------------------------------------------------------------------
+# 玻璃配置（bubble.glasskit.config.backdrop）
+# ---------------------------------------------------------------------------
+#: 所有默认材质都来自 ``backdrop.materialConfig``（默认配置；``useConfig(None)``
+#: 关闭窗口级玻璃时回退 ``normal``，保证还需要画材质的控件有东西可画）。
+#: 这里不做模块级缓存：配置 / 主题一变，下一次取用就是新值，监听器再负责刷新
+#: 已经画出来的窗口。
 
-#: Flyout 玻璃：取自 glassdemo.py 的参数，圆角改为 4px。
-FLYOUT_GLASS = FrostStyle(
-    tint="#2e2e2e",
-    opacity=58,
-    blur=40,
-    frost=18,
-    noise=6,
-    sheen=14,
-    saturation=95,
-    brightness=105,
-    border=24,
-    radius=4,
-    vignette=6,
-)
 
-#: 折叠项子菜单 Flyout 专用玻璃。
-FLYOUT_FOLD_GLASS = FrostStyle(
-    tint="#202020",
-    opacity=65,
-    blur=30,
-    frost=4,
-    noise=2,
-    sheen=3,
-    saturation=95,
-    brightness=105,
-    border=24,
-    radius=4,
-    vignette=6,
-)
+def _current_glass_config() -> BackdropConfig:
+    """当前用于解析材质的玻璃配置（``backdrop.materialConfig``）。"""
+    return glass_config.backdrop.materialConfig
+
+
+def _sidebar_glass() -> FrostStyle:
+    """侧边栏 / 标题栏 / 整窗背板玻璃（当前配置的 ``sidebar`` item）。"""
+    return _current_glass_config().getItem("sidebar")
+
+
+def _background_glass() -> FrostStyle:
+    """内容区整窗玻璃（当前配置的 ``bg`` item）。"""
+    return _current_glass_config().getItem("bg")
+
+
+def _coerce_glass_config(value) -> BackdropConfig | None:
+    """把 ``BackdropConfig`` / 配置名字符串 / ``None`` 归一化成配置对象。"""
+    if value is None or isinstance(value, BackdropConfig):
+        return value
+    if isinstance(value, str):
+        name = value.strip().lower()
+        try:
+            return glass_config.backdrop.getConfig(name)
+        except KeyError:
+            available = ", ".join(glass_config.backdrop.configs())
+            raise ValueError(
+                f"未知玻璃配置 {value!r}（可用: {available}）") from None
+    raise TypeError(
+        "glass backdrop 只支持 BackdropConfig / 配置名 / None，"
+        f"收到 {type(value).__name__}")
+
+
+#: 已创建、需要跟随玻璃亮暗主题刷新的窗口 / 导航视图（弱引用，自动回收）。
+_GLASS_WINDOWS: "weakref.WeakSet" = weakref.WeakSet()
+_GLASS_VIEWS: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def _on_glass_config_changed(reason: str) -> None:
+    """玻璃配置变化后刷新所有已创建的窗口 / 导航视图。
+
+    ``reason == "config"``（``Backdrop.useConfig()``）是全局切换：所有窗口都
+    改用新的默认配置；新默认配置为 ``None``（不用玻璃材质）时窗口关闭玻璃，
+    之后 ``useConfig()`` 换回真实配置会重新打开它们。其它情况（亮暗、item
+    修改）只让各窗口重放自己记住的配置。想单独钉住某扇窗，在 ``useConfig()``
+    之后再对它调用一次 :meth:`TitleBarWindow.setGlassBackdrop`。
+    """
+    if reason == "config":
+        config = glass_config.backdrop.defaultConfig
+        for window in list(_GLASS_WINDOWS):
+            try:
+                window._adopt_glass_config(config)
+            except RuntimeError:
+                _GLASS_WINDOWS.discard(window)
+    else:
+        for window in list(_GLASS_WINDOWS):
+            try:
+                window._on_glass_theme_changed()
+            except RuntimeError:
+                _GLASS_WINDOWS.discard(window)
+    for view in list(_GLASS_VIEWS):
+        try:
+            view._on_glass_theme_changed()
+        except RuntimeError:
+            _GLASS_VIEWS.discard(view)
+
+
+def apply_glass_theme(dark: bool) -> bool:
+    """切换玻璃亮暗，并刷新已创建的窗口 / 导航视图。
+
+    接入 ``ColorModeManager`` 后，在 ``theme_changed`` 回调里调用一次即可::
+
+        manager.theme_changed.connect(apply_glass_theme)
+
+    材质来自 ``glasskit.config.backdrop``：``dark`` 决定用 ``_dark`` 还是
+    ``_light`` 变体，缺失的变体会回落到另一侧，再回落到 ``normal`` 配置的
+    同名 item。返回是否真的发生了切换。
+
+    想要反色玻璃（亮色界面配暗色玻璃）只能整体切换 ``ColorModeManager`` 的
+    主题：文字颜色与玻璃是同一套主题，否则会出现黑字黑底。
+    """
+    return glass_config.backdrop.setDark(dark)
+
+
+#: 监听全局玻璃配置：``useConfig`` / 亮暗切换 / item 修改都会刷新已画出的窗口。
+glass_config.backdrop.addListener(_on_glass_config_changed)
+
 
 #: 主题默认值：QSS 可通过 ``qproperty-*`` 覆盖，未覆盖时使用这里的配置。
 THEME_DEFAULTS = {
@@ -243,15 +323,23 @@ THEME_DEFAULTS = {
 _UNSET = object()
 _QWIDGETSIZE_MAX = 16777215
 
+#: 非节能（真实玻璃）模式下，非默认状态（悬浮 / 选中 / 按下）的透明度。
+#: 悬浮 / 选中：只让状态底色带 0.6 透明度，文字 / 图标保持清晰；
+#: 按下：整个组件（底色 + 文字 / 图标）降到 0.6 不透明度。
+#: 节能（不透明回退）模式或没有玻璃时保持完全不透明；
+#: 与 ``TITLEBAR_MASK_OPACITY`` 是两套独立规则（脱焦蒙版 / 交互状态）。
+GLASS_STATE_OPACITY = 0.6
+
 # ---------------------------------------------------------------------------
 # 自定义悬浮提示
 # ---------------------------------------------------------------------------
 
 
 class HoverToolTip(QWidget):
-    """深色悬浮提示气泡：12px Padding、8px 圆角、窗口同款软阴影。
+    """深色悬浮提示气泡：水平/垂直内边距、8px 圆角、轻量软阴影。
 
-    默认值见 ``TOOLTIP_*`` 常量；可通过 QSS ``qproperty-tip*`` 覆盖。
+    默认值见 ``TOOLTIP_*`` 常量；可通过 QSS ``qproperty-tip*`` 覆盖
+    （内边距为 ``qproperty-tipPaddingX`` / ``qproperty-tipPaddingY``）。
     顶层窗口不抢焦点、不接收鼠标事件，因此可以超出主窗口边界。
     """
 
@@ -265,7 +353,8 @@ class HoverToolTip(QWidget):
         self._bg_color = QColor(TOOLTIP_BG)
         self._text_color = QColor(TOOLTIP_TEXT)
         self._radius = TOOLTIP_RADIUS
-        self._padding = TOOLTIP_PADDING
+        self._padding_x = TOOLTIP_PADDING_X
+        self._padding_y = TOOLTIP_PADDING_Y
         self._font_size = TOOLTIP_FONT_SIZE
         self._offset_x = TOOLTIP_OFFSET_X
         self._offset_y = TOOLTIP_OFFSET_Y
@@ -285,6 +374,20 @@ class HoverToolTip(QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setFocusPolicy(Qt.NoFocus)
         self.setObjectName("HoverToolTip")
+        # 应用失去激活（Alt+Tab / 点了别的程序）时立刻收起：提示是置顶的
+        # 独立窗口，不会像原生 QToolTip 那样被 Qt 自动隐藏。
+        app = QApplication.instance()
+        if app is not None:
+            app.applicationStateChanged.connect(self._on_app_state_changed)
+
+    def _on_app_state_changed(self, state) -> None:
+        if state == Qt.ApplicationState.ApplicationActive:
+            return
+        self._owner = None
+        if self._fade is not None:
+            self._fade.stop()
+            self._fade = None
+        self.hide()
 
     # -- QSS 可覆盖参数 ---------------------------------------------------
     def get_tip_bg_color(self) -> QColor:
@@ -314,13 +417,22 @@ class HoverToolTip(QWidget):
             self._radius = value
             self._relayout()
 
-    def get_tip_padding(self) -> int:
-        return self._padding
+    def get_tip_padding_x(self) -> int:
+        return self._padding_x
 
-    def set_tip_padding(self, value):
+    def set_tip_padding_x(self, value):
         value = max(0, int(value))
-        if value != self._padding:
-            self._padding = value
+        if value != self._padding_x:
+            self._padding_x = value
+            self._relayout()
+
+    def get_tip_padding_y(self) -> int:
+        return self._padding_y
+
+    def set_tip_padding_y(self, value):
+        value = max(0, int(value))
+        if value != self._padding_y:
+            self._padding_y = value
             self._relayout()
 
     def get_tip_font_size(self) -> int:
@@ -362,7 +474,8 @@ class HoverToolTip(QWidget):
     tipBgColor = Property(QColor, get_tip_bg_color, set_tip_bg_color)
     tipTextColor = Property(QColor, get_tip_text_color, set_tip_text_color)
     tipRadius = Property(int, get_tip_radius, set_tip_radius)
-    tipPadding = Property(int, get_tip_padding, set_tip_padding)
+    tipPaddingX = Property(int, get_tip_padding_x, set_tip_padding_x)
+    tipPaddingY = Property(int, get_tip_padding_y, set_tip_padding_y)
     tipFontSize = Property(int, get_tip_font_size, set_tip_font_size)
     tipOffsetX = Property(int, get_tip_offset_x, set_tip_offset_x)
     tipOffsetY = Property(int, get_tip_offset_y, set_tip_offset_y)
@@ -374,20 +487,37 @@ class HoverToolTip(QWidget):
         metrics = QFontMetrics(self._font)
         width = max(1, metrics.horizontalAdvance(self._text))
         height = max(1, metrics.height())
-        return QSize(width + self._padding * 2 + TOOLTIP_SHADOW * 2,
-                     height + self._padding * 2 + TOOLTIP_SHADOW * 2)
+        return QSize(width + self._padding_x * 2 + TOOLTIP_SHADOW * 2,
+                     height + self._padding_y * 2 + TOOLTIP_SHADOW * 2)
+
+    def _target_pos(self, anchor: QPoint, size: QSize) -> QPoint:
+        """窗口位置：让可见气泡的**中心**落在 ``anchor + (offset_x, offset_y)``。
+
+        阴影留白四周等宽，所以窗口中心与气泡中心是同一点：只要让窗口中心对齐
+        ``anchor + offset`` 即可。若这样会把气泡顶到屏幕外（例如鼠标在贴边窗口的
+        标题栏上），再把整个窗口夹回锚点所在屏幕的可用区域，保证提示始终可见。
+        """
+        center = QPoint(anchor) + QPoint(self._offset_x, self._offset_y)
+        pos = center - QPoint(size.width() // 2, size.height() // 2)
+        screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            pos = QPoint(
+                max(area.left(), min(pos.x(), area.right() - size.width() + 1)),
+                max(area.top(), min(pos.y(), area.bottom() - size.height() + 1)),
+            )
+        return pos
 
     def _relayout(self) -> None:
         if not self.isVisible():
             return
         size = self._panel_size()
         self.resize(size)
-        self.move(self._anchor + QPoint(self._offset_x - TOOLTIP_SHADOW,
-                                        self._offset_y - TOOLTIP_SHADOW))
+        self.move(self._target_pos(self._anchor, size))
         self.update()
 
     def show_for(self, text: str, global_pos: QPoint, owner=None) -> None:
-        """在鼠标位置显示提示；visible panel 左上角 = 鼠标 + offset。"""
+        """在鼠标位置显示提示；可见气泡的中心 = 鼠标 + offset。"""
         self._text = text or ""
         self._owner = owner
         self._anchor = QPoint(global_pos)
@@ -398,8 +528,7 @@ class HoverToolTip(QWidget):
             self._fade = None
         size = self._panel_size()
         self.resize(size)
-        self.move(self._anchor + QPoint(self._offset_x - TOOLTIP_SHADOW,
-                                        self._offset_y - TOOLTIP_SHADOW))
+        self.move(self._target_pos(self._anchor, size))
         if not self.isVisible():
             self.setWindowOpacity(0.0)
             self.show()
@@ -447,12 +576,14 @@ class HoverToolTip(QWidget):
         radius = min(float(self._radius), panel.width() / 2.0,
                      panel.height() / 2.0)
 
-        # 分层圆角矩形模拟窗口软阴影（与系统菜单的做法一致）。
+        # 分层圆角矩形模拟软阴影：外扩范围小、透明度低，深色界面上不会出现
+        # 一圈发灰的重阴影（见 TOOLTIP_SHADOW_* 常量）。
         painter.setPen(Qt.NoPen)
-        steps = 12
+        steps = TOOLTIP_SHADOW_STEPS
         for step in range(steps, 0, -1):
             grow = margin * step / float(steps)
-            alpha = int(6 + (steps - step) * 1.4)
+            alpha = int(TOOLTIP_SHADOW_ALPHA
+                        + (steps - step) * TOOLTIP_SHADOW_ALPHA_STEP)
             painter.setBrush(QColor(0, 0, 0, alpha))
             painter.drawRoundedRect(
                 panel.adjusted(-grow, -grow, grow, grow),
@@ -464,8 +595,8 @@ class HoverToolTip(QWidget):
         painter.setPen(self._text_color)
         painter.setFont(self._font)
         painter.drawText(
-            panel.adjusted(self._padding, self._padding,
-                           -self._padding, -self._padding),
+            panel.adjusted(self._padding_x, self._padding_y,
+                           -self._padding_x, -self._padding_y),
             Qt.AlignLeft | Qt.AlignVCenter, self._text)
         painter.end()
 
@@ -484,7 +615,12 @@ class HoverToolTip(QWidget):
 
 
 class HoverTip(QObject):
-    """给控件挂一个“静止 1 秒才出现”的自定义悬浮提示。"""
+    """给控件挂一个“静止 1 秒才出现”的自定义悬浮提示。
+
+    指针进入控件后开始计时；计时期间只有真正移动（超过
+    ``TOOLTIP_MOVE_TOLERANCE``）才会重新计时并隐藏已显示的提示。这样既能
+    忽略鼠标滑入控件时的最后几个像素抖动，也能在停下后重新弹出提示。
+    """
 
     def __init__(self, widget: QWidget, text: str = "", parent=None):
         super().__init__(parent or widget)
@@ -510,10 +646,43 @@ class HoverTip(QObject):
             self._cancel()
             self._hide()
 
+    # -- 计时 -------------------------------------------------------------
     def _cancel(self) -> None:
         self._timer.stop()
         self._armed = False
 
+    def _arm(self, position: QPoint) -> None:
+        """以 ``position`` 为锚点重新开始“静止计时”。"""
+        if not self._text:
+            return
+        self._anchor = QPoint(position)
+        self._armed = True
+        bubble = HoverToolTip.shared()
+        bubble.ensurePolished()
+        self._timer.start(bubble.get_tip_delay_ms())
+
+    def _pointer_moved(self, position: QPoint) -> bool:
+        return (position - self._anchor).manhattanLength() > TOOLTIP_MOVE_TOLERANCE
+
+    @staticmethod
+    def _event_position(event) -> QPoint:
+        try:
+            return event.globalPosition().toPoint()
+        except AttributeError:
+            return QCursor.pos()
+
+    @staticmethod
+    def _tooltip_visible() -> bool:
+        bubble = HoverToolTip._instance
+        if bubble is None:
+            return False
+        try:
+            return bubble.isVisible()
+        except RuntimeError:
+            HoverToolTip._instance = None
+            return False
+
+    # -- 提示 -------------------------------------------------------------
     def _hide(self) -> None:
         bubble = HoverToolTip._instance
         if bubble is None:
@@ -541,24 +710,19 @@ class HoverTip(QObject):
             return super().eventFilter(obj, event)
         event_type = event.type()
         if event_type in (QEvent.Type.Enter, QEvent.Type.HoverEnter):
-            if self._text:
-                try:
-                    self._anchor = event.globalPosition().toPoint()
-                except AttributeError:
-                    self._anchor = QCursor.pos()
-                self._armed = True
-                bubble = HoverToolTip.shared()
-                bubble.ensurePolished()
-                self._timer.start(bubble.get_tip_delay_ms())
+            self._arm(self._event_position(event))
         elif event_type in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
-            if self._armed or HoverToolTip._instance is not None:
-                try:
-                    position = event.globalPosition().toPoint()
-                except AttributeError:
-                    position = QCursor.pos()
-                if position != self._anchor:
-                    self._cancel()
-                    self._hide()
+            visible = self._tooltip_visible()
+            if not self._armed and not visible:
+                return super().eventFilter(obj, event)
+            position = self._event_position(event)
+            if not self._pointer_moved(position):
+                # 只是进入时的指针抖动：保持当前计时/已显示提示。
+                return super().eventFilter(obj, event)
+            # 真的移动了：先收起旧提示，再以新位置重新计时，
+            # 停下后仍会重新弹出（而不是直接作废到下次重新进入）。
+            self._hide()
+            self._arm(position)
         elif event_type in (QEvent.Type.Leave, QEvent.Type.HoverLeave,
                             QEvent.Type.MouseButtonPress,
                             QEvent.Type.Wheel,
@@ -715,18 +879,25 @@ class AnimatedIconButton(QAbstractButton):
     """汉堡 / 返回按钮：Fluent 风格按下、松开时间线动画。"""
 
     def __init__(self, kind: str, icon_size: int = 18,
-                 button_size=HEADER_BUTTON_SIZE, parent=None):
+                 button_size=HEADER_BUTTON_SIZE, parent=None, *,
+                 glass_backdrop=None):
         super().__init__(parent)
         assert kind in ("hamburger", "back")
         self._kind = kind
         self._icon_size = icon_size
+        #: 玻璃来源：非节能模式下悬浮 / 按下的按钮会额外叠加 0.6 透明度。
+        #: 由 ``set_glass_backdrop()`` 统一赋值 / 换绑（见构造函数末尾）。
+        self._glass_backdrop = None
         self.setFixedSize(*button_size)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover, True)
-        self.setAccessibleName({"hamburger": "菜单", "back": "返回"}[kind])
-        self._hover_tip = attach_hover_tip(
-            self, "展开菜单" if kind == "hamburger" else "返回")
+        manager = i18nManager()
+        accessible_id = "nav.menu" if kind == "hamburger" else "nav.back"
+        hover_id = "nav.open_menu" if kind == "hamburger" else "nav.back"
+        manager.bind(self, accessible_id, "setAccessibleName")
+        self._hover_tip = attach_hover_tip(self, "")
+        manager.bind(self._hover_tip, hover_id, "setText")
 
         self._hover = False
         self._pressed = False
@@ -734,10 +905,37 @@ class AnimatedIconButton(QAbstractButton):
         self._vals = self._default_vals()
         self._anim: dict | None = None
 
+        # 可由 NavigationView 按主题覆盖；默认值与旧版硬编码颜色一致。
+        self._icon_color = QColor(ICON_COLOR)
+        self._icon_color_pressed = QColor(ICON_COLOR_PRESSED)
+        self._icon_color_disabled = QColor(ICON_COLOR_DISABLED)
+        self._hover_bg = QColor(HOVER_BG)
+        self._pressed_bg = QColor(PRESSED_BG)
+
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(15)
         self._timer.timeout.connect(self._tick)
+
+        self._sync_state_opacity()
+        self.set_glass_backdrop(glass_backdrop)
+
+    def set_glass_backdrop(self, backdrop) -> None:
+        """切换玻璃来源（窗口级玻璃 / 内建背板）并重新绑定节能模式信号。"""
+        if backdrop is self._glass_backdrop:
+            return
+        previous = getattr(self._glass_backdrop, "energy", None)
+        if previous is not None:
+            try:
+                previous.energyChanged.disconnect(self._on_glass_energy_changed)
+            except (RuntimeError, TypeError):
+                pass
+        self._glass_backdrop = backdrop
+        energy = getattr(backdrop, "energy", None)
+        if energy is not None:
+            energy.energyChanged.connect(self._on_glass_energy_changed)
+        self._sync_state_opacity()
+        self.update()
 
     def set_button_size(self, width: int, height: int) -> None:
         """切换按钮尺寸（NavigationView 内为 36×32，移入 TitleBar 后为 40×48）。"""
@@ -748,7 +946,30 @@ class AnimatedIconButton(QAbstractButton):
             self.update()
 
     def set_hover_text(self, text: str) -> None:
+        # 用户接管提示文本后，不再跟随语言自动切换。
+        i18nManager().unbind(self._hover_tip)
         self._hover_tip.setText(text)
+
+    def set_theme_colors(self, text_color, pressed_text=None,
+                         hover_bg=None, pressed_bg=None,
+                         disabled_color=None) -> None:
+        """按导航主题更新图标颜色与状态底色。"""
+        text = QColor(text_color)
+        pressed = QColor(text_color if pressed_text is None else pressed_text)
+        disabled = QColor(text)
+        if disabled_color is None:
+            disabled.setAlpha(90)
+        else:
+            disabled = QColor(disabled_color)
+
+        self._icon_color = text
+        self._icon_color_pressed = pressed
+        self._icon_color_disabled = disabled
+        if hover_bg is not None:
+            self._hover_bg = QColor(hover_bg)
+        if pressed_bg is not None:
+            self._pressed_bg = QColor(pressed_bg)
+        self.update()
 
     # -- 状态参数 ---------------------------------------------------------
     def _default_vals(self) -> dict:
@@ -756,12 +977,37 @@ class AnimatedIconButton(QAbstractButton):
             return {"wf": 1.0, "ty": 1.0}
         return {"tip_dx": 0.0, "stem_right": BACK_STEM_RIGHT}
 
+    # -- 玻璃交互透明度 ---------------------------------------------------
+    def _on_glass_energy_changed(self, _active: bool) -> None:
+        self._sync_state_opacity()
+
+    def _sync_state_opacity(self) -> None:
+        """按下 + 非节能玻璃：整个按钮（底色 / 图标）降到 0.6。
+
+        悬浮只让底色带 0.6 透明度（见 ``_state_fill_color``），图标保持清晰。
+        """
+        state = self.isEnabled() and self._pressed
+        opacity = _glass_state_opacity(self._glass_backdrop) if state else 1.0
+        _set_component_opacity(self, opacity)
+
+    def _state_fill_color(self) -> QColor | None:
+        """当前状态的底色；悬浮时在非节能玻璃上带 0.6 透明度。"""
+        if not self.isEnabled():
+            return None
+        if self._pressed:
+            # 按下由整个按钮的透明度负责，底色本身保持原样。
+            return QColor(self._pressed_bg)
+        if self._hover:
+            return _glass_state_fill(self._hover_bg, self._glass_backdrop)
+        return None
+
     # -- 状态机 -----------------------------------------------------------
     def _refresh_state(self) -> None:
         if not self.isEnabled():
             new_state = "normal"
         else:
             new_state = "pressed" if self._pressed else ("pointerover" if self._hover else "normal")
+        self._sync_state_opacity()
         if new_state == self._state:
             return
         old_state, self._state = self._state, new_state
@@ -900,19 +1146,18 @@ class AnimatedIconButton(QAbstractButton):
         painter.setRenderHint(QPainter.TextAntialiasing, True)
 
         enabled = self.isEnabled()
-        if enabled and self._pressed:
-            painter.fillPath(self._background_path(), QColor(PRESSED_BG))
-        elif enabled and self._hover:
-            painter.fillPath(self._background_path(), QColor(HOVER_BG))
+        fill = self._state_fill_color()
+        if fill is not None:
+            painter.fillPath(self._background_path(), fill)
 
         painter.translate(self.width() / 2.0, self.height() / 2.0)
         scale = self._icon_size / 48.0
         painter.scale(scale, scale)
 
         if not enabled:
-            color = ICON_COLOR_DISABLED
+            color = self._icon_color_disabled
         else:
-            color = ICON_COLOR_PRESSED if self._pressed else ICON_COLOR
+            color = self._icon_color_pressed if self._pressed else self._icon_color
         if self._kind == "hamburger":
             self._paint_hamburger(painter, color)
         else:
@@ -1187,6 +1432,10 @@ class NavItem(QObject):
                             self.stateChanged)
         self.setParent(None)
 
+    def setName(self, value: str) -> None:
+        """``name`` 的驼峰 setter，便于 i18n ``bind()`` 使用。"""
+        self.name = value
+
     def __repr__(self) -> str:
         state = "deleted" if not self._alive else f"index={self._index}"
         return f"NavItem({self._name!r}, {state})"
@@ -1446,6 +1695,11 @@ class _NavRow(QWidget):
 
         self._apply_visual_state()
         self._layout_children()
+        # 玻璃上的交互状态（悬浮 / 按下）额外叠加 0.6 透明度；节能模式切换
+        # 时（真实玻璃 <-> 不透明回退）同步更新。
+        self._sync_state_opacity()
+        self._glass_energy_bound = None
+        self.rebind_glass_energy()
 
     # -- 外部状态 ---------------------------------------------------------
     def set_selected(self, value: bool) -> None:
@@ -1540,16 +1794,53 @@ class _NavRow(QWidget):
         return int(self._theme()[key])
 
     # -- 状态 -------------------------------------------------------------
+    def _glass_backdrop(self):
+        nav = getattr(self._item, "_nav", None)
+        return getattr(nav, "backdrop", None)
+
+    def _glass_energy(self):
+        return getattr(self._glass_backdrop(), "energy", None)
+
+    def rebind_glass_energy(self) -> None:
+        """换绑节能模式信号（``NavigationView`` 切换窗口级玻璃时调用）。"""
+        energy = self._glass_energy()
+        if energy is self._glass_energy_bound:
+            return
+        previous, self._glass_energy_bound = self._glass_energy_bound, energy
+        if previous is not None:
+            try:
+                previous.energyChanged.disconnect(self._on_glass_energy_changed)
+            except (RuntimeError, TypeError):
+                pass
+        if energy is not None:
+            energy.energyChanged.connect(self._on_glass_energy_changed)
+        self._sync_state_opacity()
+
+    def _on_glass_energy_changed(self, _active: bool) -> None:
+        self._sync_state_opacity()
+
+    def _sync_state_opacity(self) -> None:
+        """按下 + 非节能玻璃：整行（底色 / 图标 / 文字）降到 0.6。
+
+        悬浮与选中只让状态底色带 0.6 透明度（见 ``_background_color``），
+        文字 / 图标保持清晰。
+        """
+        opacity = (_glass_state_opacity(self._glass_backdrop())
+                   if self._pressed else 1.0)
+        _set_component_opacity(self, opacity)
+
     def _background_color(self) -> QColor | None:
         theme = self._theme()
+        backdrop = self._glass_backdrop()
         if self._pressed:
             key = "selectedPressedBg" if self._selected else "pressedBg"
+            # 按下由整行透明度负责，底色本身保持原样。
             return QColor(theme[key])
         if self._hover:
             key = "selectedHoverBg" if self._selected else "hoverBg"
-            return QColor(theme[key])
+            return _glass_state_fill(theme[key], backdrop)
         if self._selected:
-            return QColor(theme["selectedBg"])
+            return _glass_state_fill(theme["selectedBg"], backdrop)
         return None
 
     def _text_color(self) -> QColor:
@@ -1557,6 +1848,9 @@ class _NavRow(QWidget):
         return QColor(theme["pressedText"] if self._pressed else theme["textColor"])
 
     def _apply_visual_state(self) -> None:
+        # 图标颜色跟随文字：按下时用 pressedText（主题里可能是半透明色）。
+        # FontIcon 会保留颜色的 alpha，因此图标与文字一起变淡；旋转中的图标
+        # （设置齿轮 / 展开箭头）与未旋转的手动 fonticon 表现一致。
         color = self._text_color()
         self._icon.set_icon_color(color)
         if self._arrow is not None:
@@ -1643,11 +1937,13 @@ class _NavRow(QWidget):
     # -- 交互 -------------------------------------------------------------
     def enterEvent(self, event) -> None:
         self._hover = True
+        self._sync_state_opacity()
         self.update()
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
         self._hover = False
+        self._sync_state_opacity()
         if not self._pressed:
             self.update()
         super().leaveEvent(event)
@@ -1655,6 +1951,7 @@ class _NavRow(QWidget):
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
             self._pressed = True
+            self._sync_state_opacity()
             self._apply_visual_state()
             self.update()
             self.pressed.emit()
@@ -1665,6 +1962,7 @@ class _NavRow(QWidget):
             return
         inside = self.rect().contains(event.position().toPoint())
         self._pressed = False
+        self._sync_state_opacity()
         self._apply_visual_state()
         self.update()
         self.released.emit()
@@ -2129,13 +2427,19 @@ class _ContentPage(QScrollArea):
         self.setVerticalScrollBar(_CapsuleScrollBar(self))
         self.setAutoFillBackground(False)
         self.viewport().setAutoFillBackground(False)
-        self.viewport().setStyleSheet("background: transparent;")
+        # 只让 viewport 自己透明；不要在 viewport 上写裸声明，否则会作为
+        # 祖先样式表覆盖内容区子控件的背景（按钮 / 输入框等）。
+        self.viewport().setStyleSheet(
+            "QWidget#qt_scrollarea_viewport { background: transparent; }")
         self._body = QWidget()
-        self._body.setAutoFillBackground(False)
         self._body_layout = QVBoxLayout(self._body)
         self._body_layout.setContentsMargins(0, 0, 0, 0)
         self._body_layout.setSpacing(0)
         self.setWidget(self._body)
+        # QScrollArea.setWidget() 会把内容 widget 的 autoFillBackground 打开，
+        # 这会在页面上盖一层 palette(Window) 纯色，内容卡片的玻璃/主题色就
+        # 透不出来；必须在 setWidget 之后关掉。
+        self._body.setAutoFillBackground(False)
         self.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
     def body_layout(self) -> QVBoxLayout:
@@ -2231,9 +2535,10 @@ class HighLightPanel(QWidget):
     """内容卡片：默认透明，让窗口背板的玻璃透出。
 
     经过 ``TitleBar.initNavigationView()`` 集成后，卡片会开启玻璃叠层和左上
-    圆角：先在卡片区域绘制 ``BUBBLE_BACKGROUND_NORMAL`` 玻璃，再用圆角路径
-    裁剪，因此左上圆角外侧透出的是窗口背景玻璃，层级更明显。``bg_color``
-    仍可作为额外纯色叠层（QSS: ``qproperty-bg_color``）。
+    圆角：先在圆角切掉的那一小块里绘制和侧边栏一致的玻璃，再在圆角路径内
+    叠加 ``bg`` item 的卡片玻璃。这样左上圆角外侧和侧边栏
+    像素连续（获得焦点、节能模式都一致），圆角不会因为两侧颜色相近而变成
+    直角。``bg_color`` 仍可作为额外纯色叠层（QSS: ``qproperty-bg_color``）。
     """
 
     BG = QColor("#272727")
@@ -2247,7 +2552,12 @@ class HighLightPanel(QWidget):
         self._radius = self.RADIUS
         self._corner_enabled = False
         self._glass_enabled = False
-        self._glass_style = BUBBLE_BACKGROUND_NORMAL
+        self._glass_style = _background_glass()
+        #: 左上圆角外侧补的玻璃：和侧边栏 ``_Pane`` 使用同一材质。
+        self._corner_glass_style = _sidebar_glass()
+        #: 是否在圆角外侧补一层侧边栏玻璃。窗口级玻璃（整窗背板已经是
+        #: sidebar item）时关掉：圆角缺口直接透出窗口背板即可。
+        self._corner_patch = True
         self.setAutoFillBackground(False)
         self._layout = QVBoxLayout(self)
         self._base_top = self.PADDING - 6
@@ -2285,6 +2595,28 @@ class HighLightPanel(QWidget):
         if style is None or style is self._glass_style:
             return
         self._glass_style = style
+        self.update()
+
+    def corner_glass_style(self):
+        """左上圆角外侧使用的“侧边栏玻璃”材质。"""
+        return self._corner_glass_style
+
+    def set_corner_glass_style(self, style) -> None:
+        style = _sidebar_glass() if style is None else style
+        if style is self._corner_glass_style:
+            return
+        self._corner_glass_style = style
+        self.update()
+
+    def corner_patch(self) -> bool:
+        """圆角外侧是否补一层侧边栏玻璃（窗口级玻璃时为 False）。"""
+        return self._corner_patch
+
+    def set_corner_patch(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self._corner_patch:
+            return
+        self._corner_patch = enabled
         self.update()
 
     def set_top_clearance(self, clearance: int) -> None:
@@ -2326,8 +2658,9 @@ class HighLightPanel(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
 
-        # 内缩 0.5 像素，让 1px 描边落在像素中心，避免发虚
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        # 铺满卡片自己的矩形（不再内缩 0.5px）：内缩会留出半像素缝，窗口背板的
+        # 1px 描边 / 玻璃顶边高光就从这条缝里漏出来，在内容区顶上形成一条亮线。
+        rect = QRectF(self.rect())
         radius = self._radius if self._corner_enabled else 0
         r = min(radius, rect.width() / 2, rect.height() / 2)
 
@@ -2346,30 +2679,76 @@ class HighLightPanel(QWidget):
         path.closeSubpath()
 
         if self._glass_enabled:
-            self._paint_glass(painter, rect, path)
+            self._paint_glass(painter, rect, path, r)
         if self._bg_color.alpha() > 0:
             painter.fillPath(path, self._bg_color)
 
         painter.end()
 
-    def _paint_glass(self, painter: QPainter, rect: QRectF,
-                     path: QPainterPath) -> None:
-        """在卡片区域叠加一层玻璃，并用左上圆角路径裁剪。"""
+    def _paint_glass(self, painter: QPainter, rect: QRectF, path: QPainterPath,
+                     radius: float) -> None:
+        """绘制卡片玻璃：圆角外侧补侧边栏玻璃，圆角内侧画卡片玻璃。"""
         style = self._glass_style
         backdrop = getattr(self._nav, "backdrop", None)
         painter.save()
         try:
+            if radius > 0 and self._corner_patch:
+                self._paint_corner_glass(painter, rect, path, radius, backdrop)
             painter.setClipPath(path)
             if backdrop is not None and self.isVisible():
                 if backdrop.energy.active:
-                    painter.fillRect(rect, QColor(style.tint))
+                    painter.fillRect(rect, opaque_tint(style))
                 else:
                     global_rect = QRect(self.mapToGlobal(QPoint(0, 0)),
                                         self.size())
-                    backdrop.paint_material(painter, rect, global_rect, style)
+                    # clip=False：保留上面的圆角裁剪，否则玻璃叠层会用完整矩形
+                    # 覆盖裁剪区域，把左上圆角重新涂成直角。
+                    backdrop.paint_material(painter, rect, global_rect, style,
+                                            clip=False)
             else:
                 paint_frost_overlay(painter, rect, style, radius=0,
-                                    border=False)
+                                    border=False, clip=False)
+        finally:
+            painter.restore()
+
+    def _paint_corner_glass(self, painter: QPainter, rect: QRectF,
+                            path: QPainterPath, radius: float, backdrop) -> None:
+        """在左上圆角切掉的区域里补一层与侧边栏相同的玻璃。
+
+        圆角外侧本来只透出窗口背板玻璃，获得焦点（实时采样）后那一小块和卡片
+        玻璃颜色几乎一样，圆角看上去就成了直角；补上与 ``_Pane`` 相同的材质后，
+        圆角外侧始终和侧边栏像素连续。节能（失焦）模式下同样使用侧边栏材质的
+        节能色（``energy_tint``，未单独指定时即 ``tint``）纯色。
+
+        只采样圆角所在的一小块：整张卡片再模糊一次会让侧栏动画每帧成本翻倍，
+        而玻璃模糊本来就是低频的，局部采样在视觉上和整卡采样等价。
+        """
+        style = self._corner_glass_style
+        # 卡片矩形减去卡片路径 = 左上圆角切掉的那一小块。
+        gap = QPainterPath()
+        gap.setFillRule(Qt.OddEvenFill)
+        gap.addRect(rect)
+        gap.addPath(path)
+        side = min(rect.width(), rect.height(),
+                   max(24.0, float(radius) * 4.0))
+        sample = QRectF(rect.left(), rect.top(), side, side)
+        painter.save()
+        try:
+            painter.setClipPath(gap)
+            painter.setClipRect(sample, Qt.IntersectClip)
+            if backdrop is not None and self.isVisible():
+                if backdrop.energy.active:
+                    painter.fillRect(sample, opaque_tint(style))
+                else:
+                    global_rect = QRect(
+                        self.mapToGlobal(sample.topLeft().toPoint()),
+                        sample.size().toSize())
+                    # 和侧边栏保持一致：不要顶边高光。
+                    backdrop.paint_material(painter, sample, global_rect, style,
+                                            clip=False, lip=False)
+            else:
+                paint_frost_overlay(painter, sample, style, radius=0,
+                                    border=False, clip=False, lip=False)
         finally:
             painter.restore()
 
@@ -2386,6 +2765,8 @@ class _Pane(QWidget):
         super().__init__(parent)
         self._nav = navigation
         self._flyout = False
+        #: 窗口级玻璃模式下不再自绘侧边栏材质（窗口背板就是 sidebar item）。
+        self._transparent = False
         self._snapshot: QImage | None = None
         self._snapshot_origin = QPoint(0, 0)
         self._settings_wrapper: QWidget | None = None
@@ -2405,16 +2786,19 @@ class _Pane(QWidget):
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setAutoFillBackground(False)
         self._scroll.viewport().setAutoFillBackground(False)
-        self._scroll.viewport().setStyleSheet("background: transparent;")
+        self._scroll.viewport().setStyleSheet(
+            "QWidget#qt_scrollarea_viewport { background: transparent; }")
         self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
         self._menu = QWidget()
-        self._menu.setAutoFillBackground(False)
         self._menu_layout = QVBoxLayout(self._menu)
         self._menu_layout.setContentsMargins(0, 0, 0, 0)
         self._menu_layout.setSpacing(0)
         self._menu_layout.addStretch(1)
         self._scroll.setWidget(self._menu)
+        # QScrollArea.setWidget() 会重新打开内容 widget 的 autoFillBackground，
+        # 在侧边栏玻璃上盖一层 palette(Window) 纯色；必须在 setWidget 之后关闭。
+        self._menu.setAutoFillBackground(False)
         self._layout.addWidget(self._scroll, 1)
 
         self._scrollbar_model = self._scroll.verticalScrollBar()
@@ -2517,6 +2901,17 @@ class _Pane(QWidget):
         self._sync_scroll_overlay()
 
     # -- 状态 -------------------------------------------------------------
+    def set_transparent(self, transparent: bool) -> None:
+        """窗口级玻璃模式下把侧边栏区域设为透明（不再自绘材质）。"""
+        transparent = bool(transparent)
+        if transparent == self._transparent:
+            return
+        self._transparent = transparent
+        self.update()
+
+    def is_transparent(self) -> bool:
+        return self._transparent
+
     def set_flyout(self, flyout: bool) -> None:
         flyout = bool(flyout)
         if flyout == self._flyout:
@@ -2578,10 +2973,20 @@ class _Pane(QWidget):
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
         rect = QRectF(self.rect())
+        backdrop = getattr(self._nav, "backdrop", None)
+        energy_active = backdrop is not None and backdrop.energy.active
 
         if self._flyout:
-            style = FLYOUT_GLASS
+            style = self._nav.glassConfig().getItem("flyout")
             path = rounded_path(rect, style.radius)
+            if energy_active:
+                # 系统透明效果关闭时，浮窗也必须退化成不透明节能色。
+                painter.save()
+                painter.setClipPath(path)
+                painter.fillRect(rect, opaque_tint(style))
+                painter.restore()
+                painter.end()
+                return
             painter.save()
             painter.setClipPath(path)
             base = QColor(style.tint)
@@ -2599,16 +3004,23 @@ class _Pane(QWidget):
             paint_frost_overlay(painter, rect, style, radius=style.radius,
                                 border=False, vignette=style.vignette)
         else:
-            style = SIDEBAR_GLASS
-            backdrop = self._nav.backdrop
-            if backdrop is not None and self.isVisible():
-                if backdrop.energy.active:
-                    painter.fillRect(rect, QColor(style.tint))
+            style = _sidebar_glass()
+            if self._transparent:
+                # 窗口级玻璃：整窗背板已经是 sidebar item 材质，侧边栏只做
+                # 透明区域，把玻璃让给窗口背板（不再叠一层同样的材质）。
+                pass
+            elif backdrop is not None and self.isVisible():
+                if energy_active:
+                    painter.fillRect(rect, opaque_tint(style))
                 else:
                     global_rect = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
-                    backdrop.paint_material(painter, rect, global_rect, style)
+                    # lip=False：侧边栏紧贴标题栏，顶边不是真正的玻璃面板边缘，
+                    # 那条 1px 高光只会变成标题栏下方的一条亮线。
+                    backdrop.paint_material(painter, rect, global_rect, style,
+                                            lip=False)
             else:
-                paint_frost_overlay(painter, rect, style, radius=0, border=False)
+                paint_frost_overlay(painter, rect, style, radius=0, border=False,
+                                    lip=False)
         painter.end()
 
     def resizeEvent(self, event) -> None:
@@ -3034,9 +3446,18 @@ class _FlyoutSurface(QWidget):
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
         rect = QRectF(self.rect())
-        style = FLYOUT_FOLD_GLASS
+        style = self._nav.glassConfig().getItem("flyout_fold")
         radius = float(self._nav._theme["flyoutRadius"])
         path = rounded_path(rect, radius)
+        backdrop = getattr(self._nav, "backdrop", None)
+        if backdrop is not None and backdrop.energy.active:
+            # 系统透明效果关闭 / 节能模式：浮窗不画玻璃，只用不透明材质色。
+            painter.save()
+            painter.setClipPath(path)
+            painter.fillRect(rect, opaque_tint(style))
+            painter.restore()
+            painter.end()
+            return
         painter.save()
         painter.setClipPath(path)
         base = QColor(style.tint)
@@ -3045,12 +3466,12 @@ class _FlyoutSurface(QWidget):
 
         # Flyout 可能伸出主窗口：先用桌面/壁纸玻璃铺底，
         # 窗口内的部分再由主窗口快照覆盖，避免左侧出现纯色条。
-        backdrop = SIDEBAR_GLASS
         our_global = self.mapToGlobal(QPoint(0, 0))
-        if backdrop is not None:
+        source = _sidebar_glass()
+        if source is not None:
             global_rect = QRect(our_global, self.size())
             try:
-                image, target = backdrop.source.processed_region(
+                image, target = source.source.processed_region(
                     global_rect, style.blur, style.brightness, style.saturation
                 )
             except Exception:
@@ -3169,7 +3590,8 @@ class _SubmenuFlyout(QWidget):
         for anim in (self._anim_pos, self._anim_opacity):
             if anim is not None:
                 anim.stop()
-        snapshot = self._nav._grab_window_snapshot(FLYOUT_FOLD_GLASS)
+        snapshot = self._nav._grab_window_snapshot(
+            self._nav.glassConfig().getItem("flyout_fold"))
         if snapshot is not None:
             self._surface.set_snapshot(snapshot[0], snapshot[1])
         final = self._final_geometry()
@@ -3278,6 +3700,13 @@ class NavigationView(GlassWindowBase):
     ``show_pane`` 控制汉堡按钮（需求中 pane 指代汉堡按钮，而不是侧栏显隐）；
     ``show_back`` 控制返回按钮；``show_settings`` 控制内置设置项。
 
+    玻璃交互状态
+    ------------
+    glasskit 处于“非节能”（真实玻璃）模式时，侧边栏菜单行在悬浮 / 选中
+    状态下只让状态底色带 ``GLASS_STATE_OPACITY``（0.6）的透明度，文字 /
+    图标保持清晰；按下时整个菜单行降到同样的透明度。节能（不透明回退）
+    模式下保持完全不透明。
+
     示例::
 
         class DemoWindow(NavigationView):
@@ -3313,8 +3742,15 @@ class NavigationView(GlassWindowBase):
                  compact_threshold: int = 1000, MinWidth: int = 0,
                  MaxWidth: int = 0, MinHeight: int = 0, MaxHeight: int = 0):
         super().__init__()
+        #: 内建背板：独立使用时提供整窗玻璃；接入 ``TitleBarWindow`` 的窗口级
+        #: 玻璃后会被停用（见 ``use_window_glass()``），避免重复采样。
+        self._own_backdrop = self.backdrop
+        #: 外层窗口（``TitleBarWindow.setGlassBackdrop``）提供的背板。
+        self._window_glass: GlassBackdrop | None = None
+        self._window_glass_sidebar: FrostStyle | None = None
+        self._window_glass_background: FrostStyle | None = None
         # 内容区使用 glasskit 自带的全窗口玻璃；侧边栏/飞窗各自覆盖。
-        self.setBrush(BUBBLE_BACKGROUND_NORMAL)
+        self.setBrush(_background_glass())
         self.setWindowTitle("NavigationView")
         self._theme = dict(THEME_DEFAULTS)
         self._ready = False
@@ -3387,15 +3823,15 @@ class NavigationView(GlassWindowBase):
         self._hamburger: AnimatedIconButton | None = None
         self._back: AnimatedIconButton | None = None
         if self._show_back:
-            self._back = AnimatedIconButton("back", parent=self._root)
+            self._back = AnimatedIconButton(
+                "back", parent=self._root, glass_backdrop=self.backdrop)
             self._back.clicked.connect(self._go_back)
             self._back.setEnabled(False)
-            self._back.set_hover_text("返回")
             buttons.append(self._back)
         if self._show_pane:
-            self._hamburger = AnimatedIconButton("hamburger", parent=self._root)
+            self._hamburger = AnimatedIconButton(
+                "hamburger", parent=self._root, glass_backdrop=self.backdrop)
             self._hamburger.clicked.connect(self._toggle_pane)
-            self._hamburger.set_hover_text("展开菜单")
             buttons.append(self._hamburger)
         self._header = _HeaderBar(buttons, self._root)
         self._root.attach_header(self._header)
@@ -3405,8 +3841,11 @@ class NavigationView(GlassWindowBase):
         self._settings_item: NavItem | None = None
         self._settings_row: _NavRow | None = None
         if self._show_settings:
-            self._settings_item = NavItem(self, SETTINGS_GLYPH, "设置",
-                                          layout=None, settings=True)
+            manager = i18nManager()
+            self._settings_item = NavItem(
+                self, SETTINGS_GLYPH, manager.get("nav.settings"),
+                layout=None, settings=True)
+            manager.bind(self._settings_item, "nav.settings", "setName")
             self._settings_item.clicked.connect(self._activate_settings)
             self._settings_row = self._create_row(self._settings_item, child=False)
             wrapper = _wrap_row(self._settings_row, SETTINGS_TOP_MARGIN)
@@ -3420,6 +3859,8 @@ class NavigationView(GlassWindowBase):
         self._reset_open_flags()
         self._apply_pane_state(manual=False, animate=False, force=True)
         self._update_back_enabled()
+        self._sync_header_theme()
+        _GLASS_VIEWS.add(self)
 
     # ------------------------------------------------------------------
     # 构造辅助
@@ -3467,6 +3908,28 @@ class NavigationView(GlassWindowBase):
         submenu = getattr(self, "_submenu", None)
         if submenu is not None:
             submenu.refresh_theme()
+        self._sync_header_theme()
+
+    def refresh_theme(self) -> None:
+        """按当前 ``_theme`` 重新绘制导航栏、侧边栏和内容卡片。"""
+        self._refresh_theme()
+
+    def content_card(self) -> HighLightPanel:
+        """返回内容区的高亮卡片（供主题 / 玻璃参数调整）。"""
+        return self._content_card
+
+    def _sync_header_theme(self) -> None:
+        """把导航主题同步到标题栏中的汉堡 / 返回按钮。"""
+        for button in (getattr(self, "_back", None),
+                       getattr(self, "_hamburger", None)):
+            if button is None:
+                continue
+            button.set_theme_colors(
+                self._theme["textColor"],
+                self._theme["pressedText"],
+                self._theme["hoverBg"],
+                self._theme["pressedBg"],
+            )
 
     def _create_row(self, item, child: bool = False) -> _NavRow:
         row: _NavRow
@@ -3897,6 +4360,126 @@ class NavigationView(GlassWindowBase):
                 self._header.attach_buttons(buttons)
         if was_external:
             self._update_back_enabled()
+
+    # ------------------------------------------------------------------
+    # 窗口级玻璃（TitleBarWindow.setGlassBackdrop）
+    # ------------------------------------------------------------------
+    def use_window_glass(self, backdrop, *, sidebar_style=None,
+                         background_style=None) -> None:
+        """改用外层窗口提供的玻璃背板（``TitleBarWindow.setGlassBackdrop``）。
+
+        解耦要点：
+
+        * 透明效果由窗口自己的背板提供，整窗铺 **sidebar** item 材质（标题栏
+          一同作为玻璃）；
+        * 侧边栏区域只保持透明，不再自绘侧边栏材质（``_Pane`` 透明）；
+        * 内容卡片叠加 **bg** item 材质（由 ``TitleBarWindow`` 决定：
+          没有侧边栏组件时传入 sidebar item，整窗保持同一块玻璃）；
+        * 内建 ``GlassBackdrop`` 停用，避免同一扇窗采样两次玻璃。
+
+        ``backdrop`` 传 ``None`` 等价于 :meth:`clear_window_glass`。
+        """
+        if backdrop is None:
+            self.clear_window_glass()
+            return
+        sidebar_style = _sidebar_glass() if sidebar_style is None else sidebar_style
+        background_style = (_background_glass()
+                            if background_style is None else background_style)
+        self._window_glass = backdrop
+        self._window_glass_sidebar = sidebar_style
+        self._window_glass_background = background_style
+        self._drop_own_backdrop()
+        self.backdrop = backdrop
+        self._pane.set_transparent(True)
+        card = self._content_card
+        card.set_corner_patch(False)
+        card.set_corner_glass_style(sidebar_style)
+        card.set_glass_style(background_style)
+        self._bind_glass_backdrop(backdrop)
+        self._refresh_glass()
+
+    def window_glass(self):
+        """当前使用的窗口级玻璃背板；独立使用时为 ``None``。"""
+        return self._window_glass
+
+    def glassConfig(self) -> BackdropConfig:
+        """当前生效的玻璃配置。
+
+        窗口级玻璃（``TitleBarWindow.setGlassBackdrop``）时用窗口选中的配置；
+        独立使用时用 ``backdrop.materialConfig``（默认配置，``useConfig(None)``
+        关闭窗口级玻璃时回退 ``normal``，因为控件仍需要一块可画材质）。
+        flyout 这类不在 ``use_window_glass`` 里传入的材质都按这个配置解析。
+        """
+        titlebar = self._titlebar
+        window = getattr(titlebar, "_window", None) if titlebar is not None else None
+        provider = getattr(window, "glassBackdropConfig", None)
+        if callable(provider):
+            config = provider()
+            if config is not None:
+                return config
+        return glass_config.backdrop.materialConfig
+
+    def _on_glass_theme_changed(self) -> None:
+        """亮暗 / item 变化后重新应用（由玻璃配置监听器调用）。"""
+        if self._window_glass is not None:
+            # 窗口级玻璃由 TitleBarWindow 统一刷新（整窗背板 + 卡片材质）。
+            return
+        background = _background_glass()
+        self.setBrush(background)
+        card = self._content_card
+        card.set_glass_style(background)
+        card.set_corner_glass_style(_sidebar_glass())
+        self._refresh_glass()
+
+    def clear_window_glass(self) -> None:
+        """撤销 :meth:`use_window_glass`，恢复内建背板（独立玻璃窗口）。"""
+        if self._window_glass is None:
+            return
+        self._window_glass = None
+        self._window_glass_sidebar = None
+        self._window_glass_background = None
+        layout = QWidget.layout(self)
+        if layout is not None:
+            layout.removeWidget(self._root)
+        own = GlassBackdrop(self)
+        own.content_layout.addWidget(self._root)
+        self._own_backdrop = own
+        self.backdrop = own
+        if layout is not None:
+            layout.addWidget(own)
+        own.setBrush(_background_glass())
+        own.show()
+        self._pane.set_transparent(False)
+        card = self._content_card
+        card.set_corner_patch(True)
+        card.set_corner_glass_style(_sidebar_glass())
+        card.set_glass_style(_background_glass())
+        self._bind_glass_backdrop(own)
+        self._refresh_glass()
+
+    def _drop_own_backdrop(self) -> None:
+        """停用内建背板：根画布搬回 NavigationView，背板停止采样并销毁。"""
+        own = self._own_backdrop
+        if own is None:
+            return
+        self._own_backdrop = None
+        layout = QWidget.layout(self)
+        own.content_layout.removeWidget(self._root)
+        self._root.setParent(self)
+        if layout is not None:
+            layout.removeWidget(own)
+            layout.addWidget(self._root)
+        own.hide()
+        _retire_glass_backdrop(own)
+
+    def _bind_glass_backdrop(self, backdrop) -> None:
+        """把按钮 / 菜单行的玻璃来源与节能信号换绑到新的背板。"""
+        for button in (getattr(self, "_hamburger", None),
+                       getattr(self, "_back", None)):
+            if button is not None:
+                button.set_glass_backdrop(backdrop)
+        for row in self.findChildren(_NavRow):
+            row.rebind_glass_energy()
 
     def _sanitize_history(self) -> None:
         """结构性删除后移除失效目标，保留仍然可用的返回步骤。"""
@@ -4668,7 +5251,8 @@ class NavigationView(GlassWindowBase):
     # 快照
     # ------------------------------------------------------------------
     def _blurred_grab(self, widget: QWidget, cache_attr: str,
-                      style: FrostStyle = FLYOUT_GLASS):
+                      style: FrostStyle | None = None):
+        style = self.glassConfig().getItem("flyout") if style is None else style
         origin = widget.mapToGlobal(QPoint(0, 0))
         dpr_hint = float(widget.devicePixelRatioF() or 1.0)
         key = (widget.width(), widget.height(), origin.x(), origin.y(),
@@ -4695,7 +5279,7 @@ class NavigationView(GlassWindowBase):
         setattr(self, cache_attr, (key, result))
         return result
 
-    def _grab_window_snapshot(self, style: FrostStyle = FLYOUT_GLASS):
+    def _grab_window_snapshot(self, style: FrostStyle | None = None):
         return self._blurred_grab(self, "_window_snapshot_cache", style)
 
     def _capture_pane_snapshot_if_needed(self) -> None:
@@ -4862,9 +5446,14 @@ __all__ = [
     "NavFoldItem",
     "PaneStateEnum",
     "PaneShowInlineEnum",
+    "apply_glass_theme",
     "HighLightPanel",
     "HoverToolTip",
-    "TitleBarWindow"
+    # 模块文档里推荐的两种宿主窗口；缺少它们时
+    # ``from bubble.navigate import *`` 会拿不到，照文档写会 NameError。
+    "TitleBarWindow",
+    "TitleBarMainWindow",
+    "TitleBar",
 ]
 
 
@@ -5219,60 +5808,76 @@ def system_is_dark() -> bool:
 _TITLEBAR_LIGHT = dict(
     bar="#F3F3F3",
     title="#1A1A1A",
-    title_inactive="#6B6B6B",
     caption="#1A1A1A",
-    caption_inactive="#8A8A8A",
     caption_hover="#E9E9E9",
     caption_pressed="#DBDBDB",
-    close_hover="#C42B1C",
-    close_pressed="#B01F14",
+    close_hover="#e81123",
+    close_pressed="#f1707a",
+    #: 关闭按钮按下时的图标颜色；单独配置，不跟随 caption 的前景色。
+    close_pressed_icon="#1e0e0f",
 )
 
 _TITLEBAR_DARK = dict(
     bar="#202020",
     title="#FFFFFF",
-    title_inactive="#9A9A9A",
     caption="#FFFFFF",
-    caption_inactive="#9A9A9A",
-    caption_hover="#333333",
-    caption_pressed="#454545",
-    close_hover="#C42B1C",
-    close_pressed="#B01F14",
+    caption_hover="#353535",
+    caption_pressed="#333333",
+    close_hover="#e81123",
+    close_pressed="#f1707a",
+    #: 关闭按钮按下时的图标颜色；两个主题一致。
+    close_pressed_icon="#1e0e0f",
 )
 
 
-def _titlebar_stylesheet(dark: bool = True, subtitle_color=None) -> str:
+def _qss_color_with_opacity(color, opacity: float) -> str:
+    """QSS 颜色文本；``opacity < 1`` 时输出带 alpha 的 ``rgba()``。"""
+    value = QColor(color)
+    if not value.isValid():
+        return str(color)
+    factor = max(0.0, min(1.0, float(opacity)))
+    if factor >= 1.0:
+        return value.name()
+    value.setAlphaF(value.alphaF() * factor)
+    return (f"rgba({value.red()}, {value.green()}, {value.blue()}, "
+            f"{value.alpha()})")
+
+
+def _titlebar_stylesheet(dark: bool = True, subtitle_color=None,
+                         state_fill_opacity: float = 1.0,
+                         glass: bool = False) -> str:
+    """标题栏 QSS。
+
+    ``glass=True`` 表示标题栏下方就是窗口背板的玻璃（``TitleBarWindow``
+    的窗口级玻璃）：标题栏保持透明，让同一块 sidebar item 玻璃连续透出，
+    而不是再叠一层同色材质。
+    """
     c = _TITLEBAR_DARK if dark else _TITLEBAR_LIGHT
     subtitle = QColor(subtitle_color or "#cccccc").name()
+    # 非节能玻璃上，悬浮底色带 0.6 透明度；图标颜色保持清晰。
+    caption_hover = _qss_color_with_opacity(c['caption_hover'],
+                                            state_fill_opacity)
+    bar_background = "transparent" if glass else c['bar']
     return f"""
 QWidget#TitleBar {{
-    background-color: {c['bar']};
+    background-color: {bar_background};
 }}
 QLabel#TitleBarTitle {{
     color: {c['title']};
     background: transparent;
     font-size: 12px;
 }}
-QLabel#TitleBarTitle[active="false"] {{
-    color: {c['title_inactive']};
-}}
 QLabel#TitleBarSubtitle {{
     color: {subtitle};
     background: transparent;
     font-size: 12px;
 }}
-QLabel#TitleBarSubtitle[active="false"] {{
-    color: {subtitle};
-}}
 QLabel#CaptionButton {{
     background: transparent;
     color: {c['caption']};
 }}
-QLabel#CaptionButton[windowActive="false"] {{
-    color: {c['caption_inactive']};
-}}
 QLabel#CaptionButton[captionState="hover"] {{
-    background-color: {c['caption_hover']};
+    background-color: {caption_hover};
 }}
 QLabel#CaptionButton[captionState="pressed"] {{
     background-color: {c['caption_pressed']};
@@ -5287,7 +5892,7 @@ QLabel#CaptionButton[captionRole="close"][captionState="hover"] {{
 }}
 QLabel#CaptionButton[captionRole="close"][captionState="pressed"] {{
     background-color: {c['close_pressed']};
-    color: #FFFFFF;
+    color: {c['close_pressed_icon']};
 }}
 """
 
@@ -5297,6 +5902,100 @@ def _repolish(widget):
     widget.style().unpolish(widget)
     widget.style().polish(widget)
     widget.update()
+
+
+def _set_component_opacity(widget, opacity: float) -> bool:
+    """给控件整体设置透明度（蒙版 / 交互状态变淡）；控件已销毁时返回 False。
+
+    ``opacity < 1`` 时用 ``QGraphicsOpacityEffect`` 把控件（连同子控件）按
+    指定透明度渲染，这正是“设置组件的透明度”的语义，而不是只改文字颜色：
+    图标字体、自绘按钮、容器里的挂载控件都会一起变淡。``opacity >= 1``
+    时移除由本函数添加的效果，恢复控件原本的不透明度。
+
+    控件已经挂了调用方自己的图形效果（阴影 / 模糊等）时不做覆盖。
+    """
+    if widget is None:
+        return False
+    try:
+        current = widget.graphicsEffect()
+    except RuntimeError:
+        return False
+    effect = getattr(widget, "_component_opacity_effect", None)
+
+    if opacity >= 1.0:
+        if effect is not None and current is effect:
+            # 移除效果时 Qt 会负责删除它，属性里只保留 None。
+            widget.setGraphicsEffect(None)
+        widget._component_opacity_effect = None
+        return True
+
+    if effect is not None and current is effect:
+        effect.setOpacity(float(opacity))
+        return True
+    if current is not None:
+        # 已经有别的图形效果：尊重调用方，避免把阴影 / 模糊覆盖掉。
+        return True
+    effect = QGraphicsOpacityEffect(widget)
+    effect.setOpacity(float(opacity))
+    widget.setGraphicsEffect(effect)
+    widget._component_opacity_effect = effect
+    return True
+
+
+def _retire_glass_backdrop(backdrop) -> None:
+    """永久停用一块玻璃背板：停采样、解除节能监听，再交给 Qt 销毁。
+
+    节能控制器是挂在宿主（NavigationView / 窗口）上的，不会随背板一起销毁；
+    必须先 ``detach()``，否则窗口脱焦时它还会回调已销毁背板的
+    ``_render_background``。
+    """
+    if backdrop is None:
+        return
+    try:
+        backdrop.shutdown()
+    except RuntimeError:
+        return
+    energy = getattr(backdrop, "energy", None)
+    if energy is not None:
+        try:
+            energy.detach()
+        except (RuntimeError, AttributeError):
+            pass
+        try:
+            energy.deleteLater()
+        except RuntimeError:
+            pass
+    try:
+        backdrop.hide()
+    except RuntimeError:
+        return
+    backdrop.deleteLater()
+
+
+def _glass_state_opacity(backdrop) -> float:
+    """非默认状态的附加透明度：只在“非节能模式”的玻璃上生效。
+
+    ``backdrop`` 传 ``NavigationView.backdrop`` 或 ``TitleBar`` 的玻璃来源。
+    没有玻璃（纯色界面）或玻璃处于节能（不透明回退）模式时返回 ``1.0``；
+    真实玻璃模式下返回 ``GLASS_STATE_OPACITY``。
+    """
+    energy = getattr(backdrop, "energy", None)
+    if energy is None or energy.active:
+        return 1.0
+    return GLASS_STATE_OPACITY
+
+
+def _glass_state_fill(color, backdrop) -> QColor:
+    """状态底色：非节能玻璃上乘上 ``GLASS_STATE_OPACITY``（文字 / 图标不动）。
+
+    用于悬浮 / 选中这类只改底色的状态：让玻璃从底色里透出来，文字和
+    图标保持完全不透明。按下状态改用整控件透明度，不走这里。
+    """
+    result = QColor(color)
+    factor = _glass_state_opacity(backdrop)
+    if factor < 1.0 and result.isValid():
+        result.setAlphaF(max(0.0, min(1.0, result.alphaF() * factor)))
+    return result
 
 
 # =============================================================================
@@ -5318,7 +6017,11 @@ _CAPTION_ACCESSIBLE_NAMES = {
 
 #: 标题栏默认高度（逻辑像素）。``TitleBar.HEIGHT`` 保留这个值，
 #: 子类/老代码仍可覆盖类属性；实例高度请用构造参数 ``height=``。
-_DEFAULT_TITLEBAR_HEIGHT = 48
+_DEFAULT_TITLEBAR_HEIGHT = 32
+
+#: 窗口脱焦时标题栏组件的蒙版透明度（0~1）。
+#: 所有标题栏内容统一按这个透明度整体变淡，不再使用“脱焦专用颜色”。
+TITLEBAR_MASK_OPACITY = 0.6
 
 #: 标题栏按钮宽度（逻辑像素）；按钮高度始终等于标题栏高度。
 _CAPTION_BUTTON_WIDTH = 48
@@ -5404,6 +6107,11 @@ class CaptionButton(FontIcon):
         _repolish(self)
 
     def set_window_active(self, active: bool):
+        """同步 ``windowActive`` 属性（供外部 QSS 使用）。
+
+        内置主题不再按激活状态换颜色：脱焦统一由 ``TitleBar`` 给按钮加
+        透明度蒙版实现，因此这里只更新动态属性并刷新样式。
+        """
         if bool(self.property("windowActive")) == active:
             return
         self.setProperty("windowActive", active)
@@ -5647,18 +6355,21 @@ class SystemMenu(QWidget):
     # ------------------------------------------------------------------ 构建
     def _rebuild(self, maximized: bool, supports_hints: bool):
         glyphs = _CAPTION_GLYPHS
+        manager = i18nManager()
         self._items = [
-            _SystemMenuItem("restore", "还原(R)", glyphs["restore"],
-                            enabled=maximized),
-            _SystemMenuItem("move", "移动(M)",
+            _SystemMenuItem("restore", manager.get("system_menu.restore"),
+                            glyphs["restore"], enabled=maximized),
+            _SystemMenuItem("move", manager.get("system_menu.move"),
                             enabled=(not maximized and supports_hints)),
-            _SystemMenuItem("size", "大小(S)",
+            _SystemMenuItem("size", manager.get("system_menu.size"),
                             enabled=(not maximized and supports_hints)),
-            _SystemMenuItem("minimize", "最小化(N)", glyphs["minimize"]),
-            _SystemMenuItem("maximize", "最大化(X)", glyphs["maximize"],
-                            enabled=not maximized),
+            _SystemMenuItem("minimize", manager.get("system_menu.minimize"),
+                            glyphs["minimize"]),
+            _SystemMenuItem("maximize", manager.get("system_menu.maximize"),
+                            glyphs["maximize"], enabled=not maximized),
             _SystemMenuItem.make_separator(),
-            _SystemMenuItem("close", "关闭(C)", glyphs["close"], "Alt+F4"),
+            _SystemMenuItem("close", manager.get("system_menu.close"),
+                            glyphs["close"], "Alt+F4"),
         ]
         self._layout_items()
         self._hover_index = -1
@@ -5954,11 +6665,33 @@ class TitleBar(QWidget):
       自身的根布局。
     * ``removeTitleArea()``：删除图标/标题/副标题，自定义区左拉长；此后双击
       图标关闭窗口、左键图标弹菜单失效，标题栏右键系统菜单保留。
+    * ``removeControls()`` / ``showControls()``：移除 / 恢复右侧的最小化、
+      最大化、关闭按钮。只影响标题栏本身：窗口仍然可以用 ``Alt+F4``、
+      右键标题栏的系统菜单、任务栏或 ``window.close()`` 关闭。
     * ``setControlHeight(0|正整数)``：右侧最小化/最大化/关闭按钮的高度；
       0 跟随 TitleBar，正整数固定高度（顶部对齐，超出裁剪），负数报错。
     * ``initNavigationView(nav, move_animate_button=True)``：把 NavigationView
       自动加入窗口内容区；``move_animate_button=True`` 时把返回/汉堡按钮迁移到
       TitleBar（固定 40×48），并在内容卡片上启用深色底与左上圆角。
+
+    脱焦蒙版
+    --------
+    窗口失去激活（Alt+Tab / 点了别的程序）时，标题栏里的所有组件——注册到
+    标题栏的侧边栏按钮、标题文字（含图标 / 副标题）、挂载的自定义 layout
+    及其按钮、右侧最小化/最大化/关闭按钮——统一加一层蒙版：整体透明度降到
+    ``TITLEBAR_MASK_OPACITY``（0.6），窗口重新激活时恢复。标题栏自己的
+    玻璃背景不参与蒙版，因此栏底色保持原样。
+    内置组件已自动登记；额外加进标题栏的控件可用 ``registerMaskWidget()``
+    加入，或用 ``unregisterMaskWidget()`` 移出。
+
+    交互状态透明度
+    --------------
+    glasskit 处于“非节能”（真实玻璃）模式时，侧边栏菜单行和标题栏内置
+    按钮（最小化/最大化、汉堡/返回；关闭按钮除外）的悬浮状态只让状态
+    底色带 ``GLASS_STATE_OPACITY``（0.6）的透明度，文字 / 图标保持清晰；
+    按下状态则整个组件（底色 + 文字 / 图标）降到同样的透明度。侧边栏的
+    选中状态按悬浮处理（只透底色）。节能（不透明回退）模式下保持完全
+    不透明。右侧按钮的“脱焦蒙版 × 按下透明度”会合成后再应用。
 
     标题栏背景可由 ``set_glass()`` 保持透明玻璃；不调用时使用 QSS 配色。
     系统菜单
@@ -5991,7 +6724,7 @@ class TitleBar(QWidget):
 
     subtitleColor = Property(QColor, get_subtitle_color, set_subtitle_color)
 
-    def __init__(self, window=None, title: str = "", icon: Optional[QIcon] = None,
+    def __init__(self, window=None, title: str = "Bubble UI Window", icon: Optional[QIcon] = None,
                  *, height: Optional[int] = None, native_caption: bool = True,
                  dark: Optional[bool] = None, parent=None):
         super().__init__(parent)
@@ -6012,6 +6745,8 @@ class TitleBar(QWidget):
         self._applying_style = False
         #: 标题区是否已被 removeTitleArea() 移除。
         self._title_area_removed = False
+        #: 右侧最小化/最大化/关闭按钮是否已被 removeControls() 移除。
+        self._controls_removed = False
         #: 自定义区 host（由 setLayout() 替换）。
         self._custom_host: QWidget | None = None
         #: NavigationView 集成。
@@ -6025,7 +6760,16 @@ class TitleBar(QWidget):
         #: 见 set_glass()。为 None 时保持 QSS 纯色标题栏。
         self._glass_backdrop = None
         self._glass_style = None
+        #: True 表示玻璃由外层窗口（TitleBarWindow 的窗口背板）绘制，标题栏
+        #: 自身保持透明、不再重复画一层材质（见 set_window_glass）。
+        self._glass_transparent = False
         self._glass_window: Optional[QWidget] = None
+        #: 脱焦蒙版：``_mask_widgets`` 里的组件在窗口失焦时统一降到
+        #: ``_mask_opacity``（默认 0.6），重新激活时恢复。
+        self._mask_widgets: list[QWidget] = []
+        self._mask_opacity = TITLEBAR_MASK_OPACITY
+        #: 监听激活状态的顶层窗口（由 showEvent 同步）。
+        self._activation_window: Optional[QWidget] = None
 
         self.setObjectName("TitleBar")
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -6035,6 +6779,7 @@ class TitleBar(QWidget):
 
         self._icon = None
         self._build_layout()
+        self._collect_mask_widgets()
         self.set_icon(icon)
         self.set_title(title)
         self.set_dark(self._dark)
@@ -6117,9 +6862,9 @@ class TitleBar(QWidget):
         # 自定义区：标题区到控制区之间，占满剩余宽度。
         self._custom_area = QWidget(self)
         self._custom_area.setAutoFillBackground(False)
-        self._custom_layout = QHBoxLayout(self._custom_area)
-        self._custom_layout.setContentsMargins(0, 0, 0, 0)
-        self._custom_layout.setSpacing(0)
+        self.custom_layout = QHBoxLayout(self._custom_area)
+        self.custom_layout.setContentsMargins(0, 0, 0, 0)
+        self.custom_layout.setSpacing(0)
         root.addWidget(self._custom_area, 1)
 
         self._controls_gap = _TitleBarGap(_TITLEBAR_CONTROLS_GAP, self)
@@ -6159,14 +6904,131 @@ class TitleBar(QWidget):
         self._main_layout.activate()
         self.updateGeometry()
 
+    # -------------------------------------------------------------- 脱焦蒙版
+    def _collect_mask_widgets(self) -> None:
+        """登记脱焦时要一起变淡的标题栏组件。
+
+        覆盖：从侧边栏注册进来的导航按钮、图标与标题文字、挂载的自定义
+        layout。右侧最小化/最大化/关闭按钮还要叠加交互状态的透明度，
+        因此不放进这个列表，由 ``_update_caption_opacity()`` 统一合成。
+        """
+        for widget in (self._nav_cluster, self._title_area,
+                       self._custom_area):
+            self.registerMaskWidget(widget)
+
+    def registerMaskWidget(self, widget) -> None:
+        """登记一个随窗口脱焦一起加蒙版的标题栏组件。
+
+        内置组件（侧边栏按钮簇、标题区、自定义区）已自动登记；右侧按钮的
+        蒙版与交互状态透明度由 TitleBar 内部合成，不需要登记。额外加进
+        标题栏的控件（例如自己实现的侧边栏）可以再调用本方法加入。
+        当前窗口已处于脱焦状态时会立即套用蒙版。
+        """
+        if widget is None or widget is self:
+            return
+        if widget in self._mask_widgets:
+            return
+        self._mask_widgets.append(widget)
+        if not self._active:
+            _set_component_opacity(widget, self._mask_opacity)
+
+    def unregisterMaskWidget(self, widget) -> None:
+        """取消登记，并立即恢复控件原本的不透明度。"""
+        if widget is None:
+            return
+        try:
+            self._mask_widgets.remove(widget)
+        except ValueError:
+            return
+        _set_component_opacity(widget, 1.0)
+
+    def maskOpacity(self) -> float:
+        """脱焦蒙版的透明度（0~1，1 表示不遮罩）。"""
+        return self._mask_opacity
+
+    def setMaskOpacity(self, opacity: float) -> None:
+        """修改脱焦蒙版透明度（0~1）；窗口处于脱焦状态时立即生效。"""
+        opacity = max(0.0, min(1.0, float(opacity)))
+        if opacity == self._mask_opacity:
+            return
+        self._mask_opacity = opacity
+        if not self._active:
+            self._apply_mask()
+
+    def _apply_mask(self) -> None:
+        """按当前激活状态给登记过的组件套用 / 移除蒙版。"""
+        opacity = 1.0 if self._active else self._mask_opacity
+        alive = []
+        for widget in self._mask_widgets:
+            if _set_component_opacity(widget, opacity):
+                alive.append(widget)
+        # 已被销毁的控件不再保留引用。
+        self._mask_widgets = alive
+        self._update_caption_opacity()
+
+    # ------------------------------------------- 右侧按钮：蒙版 + 交互状态
+    def _caption_button_state(self, role: str) -> str:
+        if role == self._pressed_role:
+            return "pressed"
+        if role == self._hover_role:
+            return "hover"
+        return "normal"
+
+    def _caption_button_opacity(self, role: str) -> float:
+        """右侧按钮的合成透明度：脱焦蒙版 × 按下的非节能玻璃透明度。
+
+        悬浮不改按钮整体透明度：非节能玻璃下由 QSS 让悬浮底色带 0.6
+        透明度（图标保持清晰）。关闭按钮不参与“非默认状态透明度”
+        （Windows 标准红色悬停 / 按下保持原样），但脱焦蒙版仍然生效。
+        """
+        opacity = 1.0
+        if not self._active:
+            opacity *= self._mask_opacity
+        if (role != "close"
+                and self._caption_button_state(role) == "pressed"):
+            opacity *= _glass_state_opacity(self._glass_backdrop)
+        return opacity
+
+    def _update_caption_opacity(self) -> None:
+        for role, button in self._buttons.items():
+            _set_component_opacity(button, self._caption_button_opacity(role))
+
+    def _on_glass_energy_changed(self, _active: bool) -> None:
+        # 真实玻璃 / 节能回退切换：悬浮底色的 QSS 与按下透明度都要跟随。
+        self._apply_titlebar_stylesheet()
+        self._update_caption_opacity()
+
+    def is_active(self) -> bool:
+        """窗口当前是否处于激活（获得焦点）状态。"""
+        return self._active
+
+    # ------------------------------------------------------------ 激活监听
+    def _sync_activation_window(self) -> None:
+        """监听顶层窗口的激活状态：脱焦 / 重获焦点时自动套用蒙版。"""
+        try:
+            window = self.window()
+        except RuntimeError:
+            return
+        if window is self._activation_window:
+            return
+        previous, self._activation_window = self._activation_window, window
+        if previous is not None:
+            try:
+                previous.removeEventFilter(self)
+            except RuntimeError:
+                pass
+        if window is not None and window is not self:
+            window.installEventFilter(self)
+            self.set_active(window.isActiveWindow())
+
     def setLayout(self, layout):
         """设置标题栏自定义区内容（QLayout 或 QWidget）；None 清空。
 
         注意：该公共 API 接管了 ``QWidget.setLayout`` 的语义，但不会改变
         TitleBar 自身的根布局（``self.layout()`` 仍返回根 QHBoxLayout）。
         """
-        while self._custom_layout.count():
-            item = self._custom_layout.takeAt(0)
+        while self.custom_layout.count():
+            item = self.custom_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.hide()
@@ -6188,7 +7050,7 @@ class TitleBar(QWidget):
             self._custom_host = host
         else:
             raise TypeError("Layout must be QLayout, QWidget or None.")
-        self._custom_layout.addWidget(host)
+        self.custom_layout.addWidget(host)
         host.show()
         self._main_layout.activate()
 
@@ -6206,6 +7068,58 @@ class TitleBar(QWidget):
         self._title_area_removed = False
         self._sync_title_area()
 
+    # -------------------------------------------------------- 右侧控制按钮
+    def removeControls(self) -> None:
+        """移除右侧的最小化 / 最大化 / 关闭按钮。
+
+        只移除标题栏上的这三个按钮（外观与命中区域），**不修改窗口的原生
+        样式**，所以窗口仍然可以关闭：
+
+        * ``Alt+F4``；
+        * 右键标题栏弹出系统菜单后选“关闭”（或 ``Alt+Space`` 系统菜单）；
+        * 任务栏（缩略图 / 任务栏右键菜单里的“关闭窗口”）；
+        * 代码里的 ``window.close()``。
+
+        按钮所在的区域会变成普通标题栏：仍然可以按住拖动窗口、双击最大化 /
+        还原；最小化 / 最大化也还能从系统菜单触发。用 :meth:`showControls`
+        恢复按钮。
+        """
+        if self._controls_removed:
+            return
+        self._controls_removed = True
+        self._set_hover_role(None)
+        self._set_pressed_role(None)
+        for button in self._buttons.values():
+            self._main_layout.removeWidget(button)
+            button.hide()
+        self._controls_gap.hide()
+        self._relayout()
+
+    def showControls(self) -> None:
+        """恢复被 :meth:`removeControls` 移除的最小化/最大化/关闭按钮。"""
+        if not self._controls_removed:
+            return
+        self._controls_removed = False
+        self._controls_gap.show()
+        for role in ("minimize", "maximize", "close"):
+            button = self._buttons[role]
+            self._main_layout.addWidget(button, 0, Qt.AlignTop)
+            button.show()
+        self._sync_control_heights()
+        self._sync_maximize_glyph()
+        self._refresh_button_states()
+        self._relayout()
+
+    def controlsRemoved(self) -> bool:
+        """右侧最小化/最大化/关闭按钮是否已被 :meth:`removeControls` 移除。"""
+        return self._controls_removed
+
+    def _relayout(self) -> None:
+        """控制按钮增删后重排标题栏。"""
+        self._main_layout.activate()
+        self.updateGeometry()
+        self.update()
+
     def setSubTitle(self, subtitle: Optional[str]):
         self._subtitle_label.set_full_text(subtitle or "")
         self._sync_title_area()
@@ -6214,13 +7128,45 @@ class TitleBar(QWidget):
         return self._subtitle_label.full_text()
 
     # ------------------------------------------------------ NavigationView 集成
+    def _window_glass_source(self):
+        """外层窗口提供的窗口级玻璃背板；没有时返回 None。"""
+        try:
+            window = self._window or self.window()
+        except RuntimeError:
+            return None
+        provider = getattr(window, "glassBackdrop", None)
+        return provider() if callable(provider) else None
+
+    def _window_glass_styles(self) -> dict:
+        """外层窗口玻璃的 ``(SIDEBAR, BACKGROUND)`` 材质（没有时全为 None）。"""
+        try:
+            window = self._window or self.window()
+        except RuntimeError:
+            return {"sidebar_style": None, "background_style": None}
+        provider = getattr(window, "glassBackdropStyles", None)
+        styles = provider() if callable(provider) else None
+        sidebar, background = styles if styles else (None, None)
+        return {"sidebar_style": sidebar, "background_style": background}
+
     def initNavigationView(self, navigation_view: NavigationView,
                            move_animate_button: bool = True) -> None:
-        """初始化 NavigationView：自动加入窗口内容区，可迁移汉堡/返回按钮。"""
+        """初始化 NavigationView：自动加入窗口内容区，可迁移汉堡/返回按钮。
+
+        宿主是开启了窗口级玻璃的 ``TitleBarWindow``（``setGlassBackdrop``）时，
+        玻璃由窗口背板提供：标题栏直接透出同一块 sidebar item 玻璃，侧边栏
+        区域保持透明，只有内容卡片叠加 bg item 材质。否则沿用旧行为：
+        标题栏采样 ``NavigationView`` 自己的背板并自绘侧边栏材质。
+        """
         if navigation_view is None:
             raise TypeError("navigation_view cannot be None")
 
-        self.set_glass(navigation_view.backdrop)
+        window_glass = self._window_glass_source()
+        if window_glass is not None:
+            self.set_window_glass(window_glass)
+            navigation_view.use_window_glass(
+                window_glass, **self._window_glass_styles())
+        else:
+            self.set_glass(navigation_view.backdrop)
         if (self._nav_view is navigation_view
                 and getattr(navigation_view, "_titlebar", None) is self
                 and getattr(navigation_view, "_buttons_external", False)
@@ -6293,6 +7239,14 @@ class TitleBar(QWidget):
             button.setProperty("titlebarInteractive", True)
             button.set_button_size(_TITLEBAR_NAV_BUTTON_W,
                                    _TITLEBAR_NAV_BUTTON_H)
+            # 迁移到标题栏后仍然保留悬浮提示：自定义按钮即使没在构造时挂上
+            # HoverTip，这里也补一个，避免“位置变了、提示没了”。
+            kind = getattr(button, "_kind", "")
+            if getattr(button, "_hover_tip", None) is None:
+                manager = i18nManager()
+                text_id = "nav.back" if kind == "back" else "nav.open_menu"
+                tip = attach_hover_tip(button, manager.get(text_id))
+                manager.bind(tip, text_id, "setText")
             button.show()
             button.raise_()
         self._sync_nav_cluster()
@@ -6514,21 +7468,53 @@ class TitleBar(QWidget):
             # 关闭标题栏玻璃时，应用背景回到 window glass。
             if self._nav_view is not None:
                 try:
-                    self._nav_view.setBrush(BUBBLE_BACKGROUND_NORMAL)
+                    self._nav_view.setBrush(_background_glass())
                 except (RuntimeError, AttributeError):
                     pass
+            self._apply_titlebar_stylesheet()
+            self._update_caption_opacity()
             return
+        self._attach_glass(source, _sidebar_glass() if style is None else style,
+                           transparent=False)
+
+    def set_window_glass(self, backdrop) -> None:
+        """标题栏直接透出外层窗口的玻璃背板（``TitleBarWindow`` 窗口级玻璃）。
+
+        与 :meth:`set_glass` 的区别：玻璃材质已经由窗口背板铺满整窗（含标题栏
+        区域），所以标题栏不再自绘材质，只是把背景设成透明，保证同一块
+        **SIDEBAR** 版玻璃从标题栏连续过渡到侧边栏。
+        """
+        self._detach_glass()
+        if backdrop is None:
+            self._apply_titlebar_stylesheet()
+            self._update_caption_opacity()
+            self.update()
+            return
+        self._attach_glass(backdrop, None, transparent=True)
+
+    def _attach_glass(self, source, style, *, transparent: bool) -> None:
+        nav_view = self._nav_view
+        if nav_view is not None and nav_view.window_glass() is not None:
+            # 标题栏不再透出这块窗口背板时，NavigationView 先恢复内建背板。
+            if not transparent or nav_view.window_glass() is not source:
+                nav_view.clear_window_glass()
         self._glass_backdrop = source
-        self._glass_style = SIDEBAR_GLASS if style is None else style
+        self._glass_style = style
+        self._glass_transparent = bool(transparent)
         # 整个应用背景使用与标题栏一致的玻璃材质。
-        if self._nav_view is not None:
+        if not self._glass_transparent and self._nav_view is not None:
             try:
                 self._nav_view.setBrush(self._glass_style)
             except (RuntimeError, AttributeError):
                 pass
         source.installEventFilter(self)
         source.destroyed.connect(self._on_glass_destroyed)
+        energy = getattr(source, "energy", None)
+        if energy is not None:
+            energy.energyChanged.connect(self._on_glass_energy_changed)
         self._sync_glass_window()
+        self._apply_titlebar_stylesheet()
+        self._update_caption_opacity()
         self.update()
 
     def glass_backdrop(self):
@@ -6538,6 +7524,7 @@ class TitleBar(QWidget):
     def _detach_glass(self) -> None:
         backdrop, self._glass_backdrop = self._glass_backdrop, None
         self._glass_style = None
+        self._glass_transparent = False
         window, self._glass_window = self._glass_window, None
         for widget in (backdrop, window):
             if widget is None:
@@ -6551,10 +7538,18 @@ class TitleBar(QWidget):
                 backdrop.destroyed.disconnect(self._on_glass_destroyed)
             except (RuntimeError, TypeError):
                 pass
+            energy = getattr(backdrop, "energy", None)
+            if energy is not None:
+                try:
+                    energy.energyChanged.disconnect(self._on_glass_energy_changed)
+                except (RuntimeError, TypeError):
+                    pass
 
     def _on_glass_destroyed(self, *_args) -> None:
         # 玻璃来源先于标题栏销毁：丢掉引用，paintEvent 自动退回纯色背景。
         self._detach_glass()
+        self._apply_titlebar_stylesheet()
+        self._update_caption_opacity()
 
     def _sync_glass_window(self) -> None:
         """监听真正的顶层窗口：玻璃采样跟着窗口全局位置走。"""
@@ -6578,16 +7573,27 @@ class TitleBar(QWidget):
         event_type = event.type()
         if obj is backdrop and backdrop is not None:
             # 背景玻璃重绘（桌面帧 / 节能模式过渡 / 窗口移动）时标题栏跟着
-            # 重绘，否则两块玻璃会停在不同的一帧上。
-            if event_type in (QEvent.Type.Paint, QEvent.Type.UpdateRequest):
+            # 重绘，否则两块玻璃会停在不同的一帧上。窗口级玻璃下标题栏是
+            # 透明的，玻璃由窗口背板自己重绘，不需要跟着刷。
+            if (not self._glass_transparent
+                    and event_type in (QEvent.Type.Paint,
+                                       QEvent.Type.UpdateRequest)):
                 self.update()
-        elif obj is getattr(self, "_glass_window", None):
+        if obj is getattr(self, "_glass_window", None):
             if event_type in (QEvent.Type.Move, QEvent.Type.Resize):
                 self.update()
+        if obj is getattr(self, "_activation_window", None):
+            if event_type == QEvent.Type.ActivationChange:
+                # 窗口脱焦 / 重新获得焦点：统一套用或移除标题栏蒙版。
+                try:
+                    self.set_active(obj.isActiveWindow())
+                except RuntimeError:
+                    pass
         return super().eventFilter(obj, event)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self._sync_activation_window()
         if getattr(self, "_glass_backdrop", None) is not None:
             self._sync_glass_window()
             self.update()
@@ -6596,7 +7602,9 @@ class TitleBar(QWidget):
     def paintEvent(self, event) -> None:
         backdrop = getattr(self, "_glass_backdrop", None)
         style = getattr(self, "_glass_style", None)
-        if backdrop is None or style is None:
+        if backdrop is None or style is None or self._glass_transparent:
+            # 窗口级玻璃：材质由窗口背板（含标题栏区域）绘制，标题栏只按 QSS
+            # 透明背景绘制，避免同一块玻璃叠两层。
             super().paintEvent(event)
             return
         painter = QPainter(self)
@@ -6606,8 +7614,9 @@ class TitleBar(QWidget):
             rect = QRectF(self.rect())
             energy = getattr(backdrop, "energy", None)
             if energy is not None and energy.active:
-                # 与侧边栏一致：节能模式用材质的 tint 纯色，不做实时采样。
-                painter.fillRect(rect, QColor(style.tint))
+                # 与侧边栏一致：节能模式用材质的不透明节能色（energy_tint，
+                # 未单独指定时即 tint），不做实时采样。
+                painter.fillRect(rect, opaque_tint(style))
             else:
                 global_rect = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
                 backdrop.paint_material(painter, rect, global_rect, style)
@@ -6621,6 +7630,10 @@ class TitleBar(QWidget):
 
     def changeEvent(self, event):
         super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isWindow():
+            # TitleBar 自己作为顶层窗口使用（未挂在 TitleBarWindow 里）时，
+            # 也能在脱焦 / 重新获得焦点时自动套用或移除蒙版。
+            self.set_active(self.isActiveWindow())
         # 窗口拖到不同缩放比例的显示器时，重新取高分图标
         dpr_event = getattr(QEvent, "DevicePixelRatioChange", None)
         if dpr_event is not None and event.type() == dpr_event:
@@ -6640,8 +7653,10 @@ class TitleBar(QWidget):
             return
         self._applying_style = True
         try:
-            self.setStyleSheet(_titlebar_stylesheet(self._dark,
-                                                    self._subtitle_color))
+            self.setStyleSheet(_titlebar_stylesheet(
+                self._dark, self._subtitle_color,
+                _glass_state_opacity(self._glass_backdrop),
+                self._glass_transparent))
             _repolish(self)
             for label in (getattr(self, "_title_label", None),
                           getattr(self, "_subtitle_label", None)):
@@ -6653,6 +7668,12 @@ class TitleBar(QWidget):
             self._applying_style = False
 
     def set_active(self, active: bool):
+        """窗口激活状态变化：脱焦时给全部标题栏组件加蒙版。
+
+        不再切换“脱焦专用颜色”：所有内容组件统一按 ``maskOpacity()``
+        （默认 0.6）整体变淡，重新激活时恢复。``active`` / ``windowActive``
+        动态属性仍会同步，方便外部 QSS 自己按激活状态做额外样式。
+        """
         active = bool(active)
         if active == self._active:
             return
@@ -6664,6 +7685,7 @@ class TitleBar(QWidget):
         _repolish(self._subtitle_label)
         for button in self._buttons.values():
             button.set_window_active(active)
+        self._apply_mask()
 
     def set_maximized(self, maximized: bool):
         maximized = bool(maximized)
@@ -6683,6 +7705,8 @@ class TitleBar(QWidget):
         """返回点击区域类型：close / minimize / maximize / caption / client。
 
         position 为标题栏本地坐标（逻辑像素）；不在标题栏内返回 None。
+        被 ``removeControls()`` 移除的按钮不再返回对应角色，原来的位置
+        按普通标题栏处理（返回 ``caption``）。
         """
         rect = QRectF(self.rect())
         if not rect.contains(position):
@@ -6707,6 +7731,11 @@ class TitleBar(QWidget):
 
     def _button_at(self, position: QPointF) -> Optional[str]:
         for role, button in self._buttons.items():
+            # removeControls() 之后按钮只是隐藏，不能再参与命中测试，
+            # 否则原来按钮的位置还是 HTCLOSE / HTMINBUTTON（点不到、
+            # 也拖不动窗口）。
+            if button.isHidden():
+                continue
             top_left = button.mapTo(self, QPoint(0, 0))
             if QRectF(top_left, button.size()).contains(position):
                 return role
@@ -6728,12 +7757,17 @@ class TitleBar(QWidget):
                 HTCLOSE: "close"}.get(hit_code)
 
     def _set_hover_role(self, role: Optional[str]):
+        # 按钮已被 removeControls() 移除：忽略残留的原生命中测试角色。
+        if self._controls_removed:
+            role = None
         if role == self._hover_role:
             return
         self._hover_role = role
         self._refresh_button_states()
 
     def _set_pressed_role(self, role: Optional[str]):
+        if self._controls_removed:
+            role = None
         if role == self._pressed_role:
             return
         self._pressed_role = role
@@ -6747,6 +7781,8 @@ class TitleBar(QWidget):
                 button.set_caption_state("hover")
             else:
                 button.set_caption_state("normal")
+        # 悬浮 / 按下的按钮在非节能玻璃上额外降透明度（关闭按钮除外）。
+        self._update_caption_opacity()
 
     # ------------------------------------------------------------ Qt 交互模式
     def _on_button_clicked(self, role: str):
@@ -7697,18 +8733,37 @@ class TitleBarWindow(_WindowsFrameMixin, QWidget):
     原生效果：窗口阴影、圆角、最小化/最大化动画、Aero Snap、Win+方向键、
     双击标题栏最大化、Qt 自绘系统菜单（左键图标 / 右键标题栏 / Alt+Space）、
     Windows 11 贴靠布局悬浮面板。双击应用图标可直接关闭窗口。
+
+    玻璃背景
+    --------
+    ``setGlassBackdrop("thin")`` / ``setGlassBackdrop(backdrop.normal)`` 让窗口
+    自己提供透明效果：整窗背板铺 **sidebar** item 的材质（标题栏一同作为
+    玻璃），侧边栏区域直接透明；有侧边栏（``NavigationView``）时只有内容区
+    叠加 **bg** item 的材质，没有添加侧边栏组件时内容区与整窗一致，同样使用
+    **sidebar** item。参数接受配置名 / :class:`BackdropConfig`，应在
+    ``show()`` 之前调用。
     """
 
-    def __init__(self, title: str = "", icon: Optional[QIcon] = None,
+    def __init__(self, title: str = "Bubble UI Window", icon: Optional[QIcon] = None,
                  parent=None, *, height: Optional[int] = None,
                  native_caption: bool = True,
                  dark: Optional[bool] = None, auto_theme: bool = True,
-                 rounded: bool = True):
+                 rounded: bool = True,
+                 glass_backdrop=None):
         # 非 Windows 平台没有原生无边框拖动逻辑，保留系统边框以免窗口不可操作
         flags = Qt.Window
         if _IS_WINDOWS:
             flags |= Qt.FramelessWindowHint
         super().__init__(parent, flags)
+
+        #: 窗口级玻璃背板（``setGlassBackdrop`` 创建）；None 表示不透明窗口。
+        self._window_glass: GlassBackdrop | None = None
+        #: 当前窗口使用的玻璃配置（``BackdropConfig``）。
+        self._window_glass_config: BackdropConfig | None = None
+        self._window_glass_background: FrostStyle | None = None
+        self._window_glass_sidebar: FrostStyle | None = None
+        #: 玻璃是否是被 ``useConfig(None)`` 全局关闭的；换回真实配置时自动重开。
+        self._window_glass_off_by_default = False
 
         self._build_title_bar(title, icon, native_caption, dark, height)
         self._frame_helper = WindowsFrameHelper(
@@ -7716,6 +8771,169 @@ class TitleBarWindow(_WindowsFrameMixin, QWidget):
             dark=dark, rounded=rounded, auto_theme=auto_theme)
 
         self._frame_helper.install()
+        if glass_backdrop is not None:
+            self.setGlassBackdrop(glass_backdrop)
+        _GLASS_WINDOWS.add(self)
+
+    # -------------------------------------------------------------- 窗口级玻璃
+    def setGlassBackdrop(self, config) -> None:
+        """设置 / 切换窗口玻璃配置。
+
+        参数可以是 ``BackdropConfig``（``backdrop.normal`` / ``backdrop.thin``
+        / 自定义配置）或配置名字符串（``"normal"`` / ``"thin"``）。材质取
+        ``config.getItem("sidebar")`` 作为整窗背板（标题栏一同作为玻璃），
+        ``config.getItem("bg")`` 作为内容区材质；有侧边栏时内容区使用后者，
+        没有添加侧边栏组件时内容区同样使用 sidebar（见
+        :meth:`contentGlassStyle`）。
+
+        传 ``None`` 关闭窗口玻璃（恢复 QSS 不透明背景，并让 NavigationView
+        重新使用内建背板）。透明背景需要在窗口首次 ``show()`` 之前设置。
+        """
+        config = _coerce_glass_config(config)
+        self._window_glass_off_by_default = False
+        if config is None:
+            self._clear_glass_backdrop()
+            return
+        self._window_glass_config = config
+        self._window_glass_background = config.getItem("bg")
+        self._window_glass_sidebar = config.getItem("sidebar")
+        if self._window_glass is None:
+            self._create_glass_backdrop()
+        backdrop = self._window_glass
+        backdrop.setBrush(self._window_glass_sidebar)
+        self._sync_glass_backdrop_geometry()
+        self._sync_glass_consumers()
+        backdrop.update()
+
+    def glassBackdrop(self) -> GlassBackdrop | None:
+        """当前窗口玻璃背板；未开启窗口玻璃时为 ``None``。"""
+        return self._window_glass
+
+    def glassBackdropConfig(self) -> BackdropConfig | None:
+        """当前窗口使用的玻璃配置；未开启窗口玻璃时为 ``None``。"""
+        return self._window_glass_config
+
+    def glassBackdropStyles(self):
+        """``(sidebar item, bg item)`` 材质；未开启窗口玻璃时为 ``None``。"""
+        if self._window_glass is None:
+            return None
+        return self._window_glass_sidebar, self._window_glass_background
+
+    def hasSidebar(self) -> bool:
+        """窗口是否集成了侧边栏组件（``NavigationView``）。"""
+        bar = getattr(self, "_title_bar", None)
+        return getattr(bar, "_nav_view", None) is not None
+
+    def contentGlassStyle(self):
+        """内容区使用的玻璃材质。
+
+        有侧边栏（``NavigationView``）时内容区是独立的卡片，使用 ``bg`` item
+        的材质；没有添加侧边栏组件时，内容区与整窗一致，直接使用 ``sidebar``
+        item（标题栏 → 内容区是一整块连续玻璃）。未开启窗口玻璃时返回
+        ``None``。
+        """
+        if self._window_glass is None:
+            return None
+        if self.hasSidebar():
+            return self._window_glass_background
+        return self._window_glass_sidebar
+
+    def _on_glass_theme_changed(self) -> None:
+        """亮暗 / item 变化后重新应用整窗玻璃（由玻璃配置监听器调用）。"""
+        if self._window_glass is None or self._window_glass_config is None:
+            return
+        self.setGlassBackdrop(self._window_glass_config)
+
+    def _adopt_glass_config(self, config: BackdropConfig | None) -> None:
+        """``useConfig()`` 全局切换：窗口跟随新的默认配置。
+
+        ``config is None`` 表示全局“不用玻璃材质”：已开启的窗口关闭玻璃，
+        并记住这是被全局默认关闭的；之后 ``useConfig()`` 换回真实配置时自动
+        重新打开。用户自己 ``setGlassBackdrop(None)`` 关闭的窗口不会被重开。
+        """
+        if config is None:
+            if self._window_glass is not None:
+                self.setGlassBackdrop(None)
+                self._window_glass_off_by_default = True
+            return
+        if self._window_glass_off_by_default:
+            self._window_glass_off_by_default = False
+            self.setGlassBackdrop(config)
+            return
+        if self._window_glass is None:
+            return
+        self.setGlassBackdrop(config)
+
+    def _create_glass_backdrop(self) -> None:
+        """让窗口自身透明，并挂一块铺满整窗的玻璃背板（垫在最底层）。"""
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setAutoFillBackground(False)
+        # body 默认是 WA_StyledBackground：不显式置透明的话，应用 QSS 里的
+        # 通用背景规则会盖住玻璃。
+        self.body.setStyleSheet(
+            "QWidget#TitleBarWindowBody { background: transparent; }")
+        self._window_glass = GlassBackdrop(self)
+        self._window_glass.lower()
+        self._sync_glass_backdrop_geometry()
+        self._window_glass.show()
+
+    def _sync_glass_backdrop_geometry(self) -> None:
+        backdrop = getattr(self, "_window_glass", None)
+        if backdrop is None:
+            return
+        try:
+            backdrop.setGeometry(self.rect())
+            backdrop.lower()
+        except RuntimeError:
+            self._window_glass = None
+
+    def _sync_glass_consumers(self) -> None:
+        """把窗口玻璃接到标题栏与已集成的 NavigationView。"""
+        backdrop = self._window_glass
+        if backdrop is None:
+            return
+        bar = getattr(self, "_title_bar", None)
+        if bar is not None:
+            bar.set_window_glass(backdrop)
+        nav = getattr(bar, "_nav_view", None) if bar is not None else None
+        if nav is not None:
+            nav.use_window_glass(
+                backdrop,
+                sidebar_style=self._window_glass_sidebar,
+                background_style=self.contentGlassStyle(),
+            )
+
+    def _clear_glass_backdrop(self) -> None:
+        backdrop, self._window_glass = self._window_glass, None
+        self._window_glass_config = None
+        self._window_glass_background = None
+        self._window_glass_sidebar = None
+        bar = getattr(self, "_title_bar", None)
+        nav = getattr(bar, "_nav_view", None) if bar is not None else None
+        if nav is not None:
+            nav.clear_window_glass()
+        if bar is not None:
+            bar.set_glass(None)
+        if backdrop is not None:
+            _retire_glass_backdrop(backdrop)
+        self.setAttribute(Qt.WA_TranslucentBackground, False)
+        self.setAttribute(Qt.WA_NoSystemBackground, False)
+        self.body.setStyleSheet("")
+        self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_glass_backdrop_geometry()
+
+    def closeEvent(self, event):
+        backdrop = getattr(self, "_window_glass", None)
+        if backdrop is not None:
+            try:
+                backdrop.shutdown()
+            except RuntimeError:
+                pass
+        super().closeEvent(event)
 
     # ------------------------------------------------------------------ 构建
     def _build_title_bar(self, title, icon, native_caption, dark, height=None):
@@ -7780,7 +8998,7 @@ class TitleBarMainWindow(_WindowsFrameMixin, QMainWindow):
     标题栏几何与内容区边距会一起同步。
     """
 
-    def __init__(self, title: str = "", icon: Optional[QIcon] = None,
+    def __init__(self, title: str = "Bubble UI Window", icon: Optional[QIcon] = None,
                  parent=None, *, height: Optional[int] = None,
                  native_caption: bool = True,
                  dark: Optional[bool] = None, auto_theme: bool = True,

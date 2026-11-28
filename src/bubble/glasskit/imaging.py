@@ -741,7 +741,7 @@ class WallpaperSource(DesktopSource):
         dpr = float(screen.devicePixelRatio()) if screen else 1.0
         path = system_wallpaper_path()
         image = _load_wallpaper_image(path, geometry, dpr)
-        super().__init__(image, geometry, dpr, datetime.now(), dynamic=False, fps=1,
+        super().__init__(image, geometry, dpr, datetime.now(), dynamic=False, fps=0,
                          parent=parent)
         self._wallpaper_path = path
         self._wallpaper_state = _wallpaper_state(geometry, dpr)

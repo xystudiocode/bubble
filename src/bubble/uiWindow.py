@@ -1,5 +1,6 @@
 from .QUI import *
 from .widgets import VScrollArea
+from .i18n import i18nManager
 from uiml import set_style
 
 __all__ = ['SelectUI', 'PagesUI']
@@ -188,12 +189,14 @@ class PagesUI(QMainWindow):
         self.button_layout.addStretch(0)
         
         # 上一步按钮
-        self.prev_btn = QPushButton('上一步')
+        self.prev_btn = QPushButton()
+        i18nManager().bind(self.prev_btn, "ui.previous")
         self.prev_btn.clicked.connect(self.on_prev)
         self.button_layout.addWidget(self.prev_btn)
         
         # 下一步按钮
-        self.next_btn = QPushButton('下一步')
+        self.next_btn = QPushButton()
+        i18nManager().bind(self.next_btn, "ui.next")
         self.next_btn.clicked.connect(self.on_next)
         self.button_layout.addWidget(self.next_btn)
         
@@ -202,12 +205,14 @@ class PagesUI(QMainWindow):
         self.action_button_layout = QHBoxLayout(self.action_button_container)
         
         # 取消按钮
-        self.cancel_btn = QPushButton('取消')
+        self.cancel_btn = QPushButton()
+        i18nManager().bind(self.cancel_btn, "ui.cancel")
         self.cancel_btn.clicked.connect(self.close)
         self.action_button_layout.addWidget(self.cancel_btn)
         
         # 完成按钮
-        self.finish_btn = QPushButton('完成')
+        self.finish_btn = QPushButton()
+        i18nManager().bind(self.finish_btn, "ui.finish")
         self.finish_btn.clicked.connect(self.close)
         self.action_button_layout.addWidget(self.finish_btn)
         

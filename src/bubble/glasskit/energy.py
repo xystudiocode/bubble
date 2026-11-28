@@ -3,6 +3,8 @@
 The controller owns:
 
 * explicit energy-saving state and optional automatic switching on focus loss
+* a forced energy-saving state for hard system constraints (Windows
+  *Transparency effects* off, where glass must never be painted)
 * a 0.25s cross-fade between the standard and energy backgrounds
 * the paint hook for that transition
 
@@ -45,11 +47,14 @@ class EnergyModeController(QObject):
         self._duration_ms = max(0, int(duration_ms))
         self._auto = bool(auto_on_focus_loss)
         self._explicit = False
+        self._forced = False
         self._energy_active = False
         self._transition_active = False
         self._transition_t = 0.0
         self._transition_from: QPixmap | None = None
         self._transition_to: QPixmap | None = None
+        #: ``detach()`` 之后不再响应宿主窗口事件（背板已被停用 / 销毁）。
+        self._detached = False
 
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(self._duration_ms)
@@ -78,6 +83,11 @@ class EnergyModeController(QObject):
         return self._explicit
 
     @property
+    def forced(self) -> bool:
+        """Whether a hard constraint currently forces energy-saving mode."""
+        return self._forced
+
+    @property
     def auto_on_focus_loss(self) -> bool:
         return self._auto
 
@@ -89,6 +99,22 @@ class EnergyModeController(QObject):
         self._explicit = bool(enabled)
         self._refresh()
 
+    def set_forced(self, enabled: bool) -> None:
+        """Force energy-saving mode regardless of explicit/focus state.
+
+        This is the hard constraint used when Windows *Transparency effects*
+        are off: glass must not be shown even if the host requested the
+        standard configuration.  Enabling the constraint is immediate (so no
+        glass frame is ever exposed); disabling it resumes the normal target
+        with the usual transition.
+        """
+        enabled = bool(enabled)
+        if enabled == self._forced:
+            return
+        self._forced = enabled
+        immediate = enabled or not self._window.isVisible()
+        self._refresh(immediate=immediate)
+
     def set_auto_on_focus_loss(self, enabled: bool) -> None:
         self._auto = bool(enabled)
         self._refresh()
@@ -96,6 +122,30 @@ class EnergyModeController(QObject):
     def set_duration(self, duration_ms: int) -> None:
         self._duration_ms = max(0, int(duration_ms))
         self._anim.setDuration(self._duration_ms)
+
+    def detach(self) -> None:
+        """Stop reacting to the host window.
+
+        Used when the owning :class:`GlassBackdrop` is retired while its host
+        (which owns this controller) stays alive — for example a
+        ``NavigationView`` switching from its built-in backdrop to a
+        window-level one.  After this call the controller no longer calls the
+        backdrop's ``render_background`` callback, so the backdrop may be
+        destroyed safely.
+        """
+        if self._detached:
+            return
+        self._detached = True
+        try:
+            self._anim.stop()
+        except RuntimeError:
+            pass
+        window = self._window
+        if window is not None:
+            try:
+                window.removeEventFilter(self)
+            except (RuntimeError, TypeError):
+                pass
 
     # -- painting ----------------------------------------------------------
     def paint(self, painter: QPainter) -> bool:
@@ -110,13 +160,47 @@ class EnergyModeController(QObject):
         return True
 
     # -- internal state ----------------------------------------------------
-    def _refresh(self) -> None:
+    def _refresh(self, *, immediate: bool = False) -> None:
+        if self._detached:
+            return
+        # Hiding on focus loss is intentionally deferred until the window is
+        # visible again: a hidden window should not switch modes on its own.
+        # A forced constraint is different: applying it while hidden makes the
+        # very first frame opaque instead of flashing glass for one transition.
+        target = bool(
+            self._forced
+            or self._explicit
+            or (self._auto and not self._window.isActiveWindow())
+        )
         if not self._window.isVisible():
+            if immediate:
+                self._apply_immediate(target)
             return
-        target = bool(self._explicit or (self._auto and not self._window.isActiveWindow()))
         if target == self._energy_active:
+            if immediate and self._transition_active:
+                # A transition to the same target may still be running (for
+                # example: transparency re-enabled, then disabled again before
+                # the fade to glass finished).  Snap it back immediately.
+                self._apply_immediate(target)
             return
-        self._start_transition(target)
+        if immediate:
+            self._apply_immediate(target)
+        else:
+            self._start_transition(target)
+
+    def _apply_immediate(self, target: bool) -> None:
+        """Switch to ``target`` without animation, cancelling any fade."""
+        self._anim.stop()
+        self._transition_active = False
+        self._transition_from = None
+        self._transition_to = None
+        self._transition_t = 1.0
+        changed = bool(target) != self._energy_active
+        self._energy_active = bool(target)
+        if changed:
+            self.energyChanged.emit(self._energy_active)
+        self.transitionFinished.emit(self._energy_active)
+        self._window.update()
 
     def _start_transition(self, target: bool) -> None:
         if self._transition_active:
@@ -189,6 +273,8 @@ class EnergyModeController(QObject):
 
     # -- focus / resize ----------------------------------------------------
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if self._detached:
+            return super().eventFilter(obj, event)
         if obj is self._window:
             event_type = event.type()
             if event_type == QEvent.Type.Show:

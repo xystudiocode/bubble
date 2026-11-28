@@ -2,9 +2,9 @@
 UI风格类库
 '''
 
-from . import (cards, i18n, icon, uiWindow, widgets, styles, uiml, navigate, )
+from . import (cards, color_manager, i18n, icon, uiWindow, widgets, styles, uiml, navigate, )
 
 from . import (glasskit, levels)
 from . import QUI 
 
-__all__ = ['cards', 'i18n', 'icon', 'uiWindow', 'widgets', 'styles', 'uiml', 'navigate', 'QUI', 'glasskit', 'levels' ]
+__all__ = ['cards', 'color_manager', 'i18n', 'icon', 'uiWindow', 'widgets', 'styles', 'uiml', 'navigate', 'QUI', 'glasskit', 'levels' ]

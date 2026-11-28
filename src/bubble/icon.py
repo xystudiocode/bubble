@@ -5,6 +5,21 @@ from uiml import set_style
 
 _FONT_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
 
+
+def _qss_color(color: QColor) -> str:
+    """把 QColor 转成 QSS 颜色文本，并保留 alpha（``#AARRGGBB``）。
+
+    ``QColor.name()`` 只返回 ``#RRGGBB``，会把半透明颜色（例如按下时主题
+    提供的 ``pressedText``，可能是 ``rgba(..., 0x99)``）写成不透明色。
+    未旋转的 FontIcon 由 QLabel 用样式表颜色绘制，于是「按下变淡」只对
+    旋转绘制的图标生效；这里统一输出 ``#AARRGGBB``，让两条绘制路径的
+    透明度表现一致。
+    """
+    if color.alpha() < 255:
+        return color.name(QColor.NameFormat.HexArgb)
+    return color.name()
+
+
 class FontIcon(QLabel):
     """图标字体标签（Segoe Fluent Icons / Segoe MDL2 Assets），支持原地旋转。
 
@@ -15,12 +30,17 @@ class FontIcon(QLabel):
     需要单独配色的位置在 qss 里用自己的 class 声明 color（如 `.ExpanderArrow`），
     代码只在显式传入 color 时才把颜色写进控件自身样式表。
 
+    颜色支持 alpha（半透明）：颜色带 alpha 时会如实绘制，无论图标是否旋转。
+    因此按下时把 icon_color 设为半透明色（例如主题的 ``pressedText``），
+    就能得到「图标变淡」的按下反馈，与文字 / 其他图标保持一致。
+
     字号通过「控件自身样式表」设置：全局样式表里的 `* { font-size: ... }`
     会覆盖 setFont()，但覆盖不了控件自身样式表，因此图标字号不会被带跑。
 
     示例：
         icon = FontIcon("\uE799", size=24)                    # 颜色交给 qss 的 .FontIcon
         icon = FontIcon("\uE70D", size=12, color="#F7F7F7")   # 单独配色
+        icon.set_icon_color(QColor(255, 255, 255, 153))       # 半透明（按下变淡）
         icon.set_angle(90)                                    # 原地旋转 90°
         # angle 是 Qt Property，可直接交给 QPropertyAnimation 做动画
     """
@@ -54,7 +74,7 @@ class FontIcon(QLabel):
         # 不在这里写 background：背景交给样式表按层级（level）决定
         css = f"font-size: {self._icon_size}px;"
         if self._color is not None:
-            css += f" color: {self._color.name()};"
+            css += f" color: {_qss_color(self._color)};"
         self.setStyleSheet(css)
         self.updateGeometry()
 

@@ -1,5 +1,5 @@
 from .QUI import *
-from .i18n import get_lang
+from .i18n import i18nManager
 from dataclasses import dataclass
 import math
 
@@ -268,7 +268,13 @@ class ToggleSwitch(QAbstractButton):
     ) -> None:
         super().__init__(parent)
 
-        state_text = (get_lang('off', default='Off'), get_lang('on', default='On')) if state_text is None else state_text
+        self._state_text_is_default = state_text is None
+        manager = i18nManager()
+        if state_text is None:
+            state_text = (
+                manager.get("toggle.off"),
+                manager.get("toggle.on"),
+            )
         self._off_text, self._on_text = (str(state_text[0]), str(state_text[1]))
 
         self.setCheckable(True)
@@ -340,7 +346,6 @@ class ToggleSwitch(QAbstractButton):
         self.setFont(font)
 
         self._set_visual_state("off")
-        self.setAccessibleName("开关")
 
         self._refresh_size()
         self._sync_display_colours()
@@ -352,6 +357,12 @@ class ToggleSwitch(QAbstractButton):
 
         if checked:
             self.setChecked(True)
+
+        # 默认文本跟随语言切换；用户显式传入 state_text 时不绑定。
+        manager.bind(self, "toggle.accessible", "setAccessibleName")
+        if self._state_text_is_default:
+            manager.bind(self, "toggle.off", "_set_builtin_off_text")
+            manager.bind(self, "toggle.on", "_set_builtin_on_text")
 
     # ------------------------------------------------------------------ API
     def set_animation_duration(self, milliseconds: int) -> None:
@@ -372,12 +383,32 @@ class ToggleSwitch(QAbstractButton):
         """按 ``(关文本, 开文本)`` 设置状态文字。"""
         if not isinstance(state_text, (tuple, list)) or len(state_text) != 2:
             raise ValueError("state_text 必须是 (关文本, 开文本) 二元组")
+        if self._state_text_is_default:
+            # 用户接管文本后不再跟随语言切换。
+            manager = i18nManager()
+            manager.unbind(self, "_set_builtin_off_text")
+            manager.unbind(self, "_set_builtin_on_text")
+            self._state_text_is_default = False
         self._off_text, self._on_text = (str(state_text[0]), str(state_text[1]))
         self._refresh_size()
         self.update()
 
     def state_text(self) -> tuple[str, str]:
         return self._off_text, self._on_text
+
+    def _set_builtin_off_text(self, text: str) -> None:
+        if text == self._off_text:
+            return
+        self._off_text = text
+        self._refresh_size()
+        self.update()
+
+    def _set_builtin_on_text(self, text: str) -> None:
+        if text == self._on_text:
+            return
+        self._on_text = text
+        self._refresh_size()
+        self.update()
 
     def sizeHint(self) -> QSize:
         metrics = QFontMetricsF(self.font())

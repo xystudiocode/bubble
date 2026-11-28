@@ -1,0 +1,14 @@
+{
+    "cn": {
+    "lang": "zh_CN",
+    "translations": {
+        "navagtion.home": "主页"
+    }
+    },
+    "en": {
+    "lang": "en_US",
+    "translations": {
+        "navagtion.home": "Home"
+    }
+    }
+}

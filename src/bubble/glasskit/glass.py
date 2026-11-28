@@ -26,9 +26,13 @@ from .imaging import (
 )
 
 from .energy import EnergyModeController
+from .transparency import (
+    TransparencyEffectsWatcher,
+    shared_transparency_watcher,
+)
 
 from dataclasses import fields, replace
-from .config import * # noqa: F401
+from .config import CAPTURE_SCALE, RUNTIME, backdrop
 
 from .settings import GlassRuntimeSettings, FrostStyle
 
@@ -43,6 +47,7 @@ _CONFIG_FIELDS = tuple(field.name for field in fields(GlassRuntimeSettings))
 #
 #     GlassBackdrop {
 #         qproperty-frostTint: #303030;
+#         qproperty-frostEnergyTint: #202020;   # 节能模式（不透明）颜色
 #         qproperty-frostOpacity: 80;
 #         qproperty-frostBlur: 32;
 #     }
@@ -50,11 +55,13 @@ _CONFIG_FIELDS = tuple(field.name for field in fields(GlassRuntimeSettings))
 #         qproperty-frostOpacity: 30;
 #     }
 #
-# The four presets from :mod:`.config` are written to the theme style sheets,
-# which makes QSS the effective source at runtime while Python keeps working
-# defaults (useful for the standalone library).
+# The materials come from the ``backdrop`` registry (``glasskit.config``); the
+# theme style sheets may override them per widget, which makes QSS the effective
+# source at runtime while Python keeps working defaults (useful for the
+# standalone library).
 _FROST_QSS_FIELDS: tuple[tuple[str, type], ...] = (
     ("tint", QColor),
+    ("energy_tint", QColor),
     ("opacity", int),
     ("blur", int),
     ("frost", int),
@@ -87,6 +94,21 @@ def _coerce_frost_value(field: str, value):
     if field == "tint":
         color = value if isinstance(value, QColor) else QColor(str(value))
         return color.name() if color.isValid() else "#000000"
+    if field == "energy_tint":
+        # ``energy_tint`` may be cleared at any time: an empty string (QSS
+        # ``qproperty-frostEnergyTint: ;``), ``none`` / ``transparent`` or a
+        # null QColor mean "follow tint" instead of an invalid black colour.
+        if value is None:
+            return None
+        if isinstance(value, QColor):
+            if not value.isValid() or value.alpha() == 0:
+                return None
+            return value.name()
+        text = str(value).strip()
+        if not text or text.lower() in ("none", "transparent"):
+            return None
+        color = QColor(text)
+        return color.name() if color.isValid() else None
     number = int(value)
     low, high = _FROST_INT_RANGES.get(field, (0, 300))
     return max(low, min(high, number))
@@ -94,9 +116,13 @@ def _coerce_frost_value(field: str, value):
 
 def _frost_property(field: str, qtype: type):
     def getter(self):
+        style = self.background_style
         if qtype is QColor:
-            return QColor(self.background_style.tint)
-        return getattr(self.background_style, field)
+            # ``energy_tint`` reports the effective colour: the property is
+            # always a valid QColor, even while the field is "follow tint".
+            value = style.energy_color if field == "energy_tint" else getattr(style, field)
+            return QColor(value)
+        return getattr(style, field)
 
     def setter(self, value):
         self.set_frost_style(**{field: value})
@@ -110,9 +136,31 @@ def _frost_properties():
 
 
 class _FrostStyleMixin:
-    """Shared material state for widgets that paint a :class:`FrostStyle`."""
+    """Shared material state for widgets that paint a :class:`FrostStyle`.
 
-    background_style: FrostStyle = BUBBLE_BACKGROUND_NORMAL
+    Without an explicit :meth:`setBrush`, the material is resolved from
+    ``backdrop.materialConfig`` (the default configuration, or ``normal`` while
+    ``useConfig(None)`` turned window-level glass off) on every access, so the
+    widget follows the current theme / default configuration without being
+    re-created.
+    """
+
+    #: ``BackdropConfig`` item used while no explicit brush was set.
+    default_item: str = "bg"
+
+    _background_style: "FrostStyle | None" = None
+
+    @property
+    def background_style(self) -> "FrostStyle":
+        """Material painted by this widget (explicit brush or default item)."""
+        style = self._background_style
+        if style is None:
+            style = backdrop.materialConfig.getItem(self.default_item)
+        return style
+
+    @background_style.setter
+    def background_style(self, style: "FrostStyle | None") -> None:
+        self._background_style = style
 
     def set_frost_style(self, **fields) -> None:
         """Override individual material fields (used by ``qproperty-frost*``)."""
@@ -146,6 +194,21 @@ def qcolor(value: str | QColor, alpha: int | None = None) -> QColor:
     return color
 
 
+def opaque_tint(style: FrostStyle) -> QColor:
+    """Return the flat colour painted while glass must not be shown.
+
+    Energy-saving mode replaces the glass (focus loss, Windows *Transparency
+    effects* off), so it can never inherit a translucent tint from the
+    material.  It prefers the style's dedicated ``energy_tint`` and falls back
+    to ``tint`` when that field is unset (see :attr:`FrostStyle.energy_color`).
+    """
+    color = qcolor(style.energy_color)
+    if not color.isValid():
+        color = qcolor(style.tint)
+    color.setAlpha(255)
+    return color
+
+
 def mix(a: str | QColor, b: str | QColor, t: float) -> QColor:
     """Linear colour interpolation; ``t`` is clamped to 0..1."""
     t = max(0.0, min(1.0, float(t)))
@@ -173,6 +236,7 @@ def paint_frost_overlay(
     border: bool = True,
     vignette: int | None = None,
     sheen: bool = True,
+    lip: bool = True,
     clip: bool = True,
     texture_offset: QPoint = QPoint(0, 0),
 ) -> None:
@@ -181,6 +245,11 @@ def paint_frost_overlay(
     The caller is responsible for drawing the blurred backdrop first.  This
     function only beautifies the *background*; widgets drawn later remain
     perfectly sharp.
+
+    ``lip=False`` drops the 1px bright line on the top edge: it fakes a real
+    glass-panel edge, so a surface that visually continues into another glass
+    surface (an embedded sidebar, a pane that is covered by a neighbouring
+    panel) should leave it out.
     """
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -227,15 +296,16 @@ def paint_frost_overlay(
         top.setColorAt(0.5, QColor(255, 255, 255, int(style.sheen * 0.10)))
         top.setColorAt(1.0, QColor(255, 255, 255, 0))
         painter.fillRect(rect, top)
-        # A brighter line on the top lip catches the eye like real glass.
-        lip = QLinearGradient(rect.left(), 0, rect.right(), 0)
-        lip.setColorAt(0.0, QColor(255, 255, 255, 0))
-        lip.setColorAt(0.22, QColor(255, 255, 255, int(style.sheen * 0.7)))
-        lip.setColorAt(0.78, QColor(255, 255, 255, int(style.sheen * 0.45)))
-        lip.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.setPen(QPen(QBrush(lip), 1.0))
-        painter.drawLine(QPointF(rect.left() + radius * 0.4, rect.top() + 0.5),
-                         QPointF(rect.right() - radius * 0.4, rect.top() + 0.5))
+        if lip:
+            # A brighter line on the top lip catches the eye like real glass.
+            lip_gradient = QLinearGradient(rect.left(), 0, rect.right(), 0)
+            lip_gradient.setColorAt(0.0, QColor(255, 255, 255, 0))
+            lip_gradient.setColorAt(0.22, QColor(255, 255, 255, int(style.sheen * 0.7)))
+            lip_gradient.setColorAt(0.78, QColor(255, 255, 255, int(style.sheen * 0.45)))
+            lip_gradient.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.setPen(QPen(QBrush(lip_gradient), 1.0))
+            painter.drawLine(QPointF(rect.left() + radius * 0.4, rect.top() + 0.5),
+                             QPointF(rect.right() - radius * 0.4, rect.top() + 0.5))
 
     if vignette:
         painter.setClipPath(path)
@@ -290,6 +360,8 @@ class BlurredGlassPanel(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAutoFillBackground(False)
         self.setMouseTracking(False)
+        self._transparency = shared_transparency_watcher()
+        self._transparency.transparencyChanged.connect(self._on_transparency_changed)
 
     # -- public ------------------------------------------------------------
     def set_style(self, style: FrostStyle) -> None:
@@ -301,6 +373,9 @@ class BlurredGlassPanel(QWidget):
 
     def invalidate(self) -> None:
         self._build_key = None
+        self.update()
+
+    def _on_transparency_changed(self, _enabled: bool) -> None:
         self.update()
 
     # -- backdrop ----------------------------------------------------------
@@ -365,10 +440,19 @@ class BlurredGlassPanel(QWidget):
         painter = QPainter(self)
         painter.setRenderHints(QPainter.RenderHint.Antialiasing |
                                QPainter.RenderHint.SmoothPixmapTransform)
-        self._build_backdrop()
         radius = self.style.radius
         rect = QRectF(self.rect())
         path = rounded_path(rect, radius)
+        if not self._transparency.enabled:
+            # Windows transparency effects are off: no glass, no blur.  Keep
+            # the pane opaque with the material's energy colour so it still
+            # reads as a panel instead of disappearing.
+            painter.setClipPath(path)
+            painter.fillRect(rect, opaque_tint(self.style))
+            painter.end()
+            return
+
+        self._build_backdrop()
 
         # A soft dark edge inside the pane gives it weight without requiring a
         # QGraphicsEffect (which would blur the glass content too).
@@ -397,15 +481,20 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
     ``auto_energy_on_focus_loss``.  Keep the backdrop at the same client-area
     geometry as the host (as all hosts below do) so the transition snapshots
     stay aligned.
+
+    Windows' *Transparency effects* switch is followed live.  While it is off,
+    the backdrop is forced into the opaque energy-saving configuration no
+    matter what :attr:`energy` or ``GlassRuntimeSettings.energy_saving`` say.
     """
 
-    #: Frost material painted as the whole-window backdrop.
-    background_style: FrostStyle = BUBBLE_BACKGROUND_NORMAL
+    #: ``BackdropConfig`` item painted as the whole-window backdrop.
+    default_item: str = "bg"
 
     #: QSS-accessible material fields (``qproperty-frost*``).
     (
-        frostTint, frostOpacity, frostBlur, frostFrost, frostNoise, frostSheen,
-        frostSaturation, frostBrightness, frostBorder, frostRadius, frostVignette,
+        frostTint, frostEnergyTint, frostOpacity, frostBlur, frostFrost,
+        frostNoise, frostSheen, frostSaturation, frostBrightness, frostBorder,
+        frostRadius, frostVignette,
     ) = _frost_properties()
 
     def __init__(self, host: QWidget, parent: QWidget | None = None) -> None:
@@ -417,6 +506,7 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         self._live_capture_active = False
         self._shutdown_done = False
         self._watched_window: QWidget | None = None
+        self._transparency_watcher: TransparencyEffectsWatcher | None = None
 
         # The real UI of the host window is mounted here, on top of the glass.
         self.content_layout = QVBoxLayout(self)
@@ -448,6 +538,10 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         self.energy.transitionFinished.connect(self._on_energy_finished)
         self.energy.set_explicit(self.config.energy_saving)
 
+        # Windows' own transparency switch outranks every application setting:
+        # when it is off, the backdrop may only paint the opaque energy mode.
+        self._sync_system_transparency()
+
         # A child never receives its host's move/hide events, so watch them.
         self._host.installEventFilter(self)
         self._sync_window_watch()
@@ -457,13 +551,25 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
     def setBrush(self, style: FrostStyle) -> None:
         """Set the frosted material used by this backdrop.
 
-        The style's ``tint`` doubles as the opaque colour of energy-saving
-        mode, so both backgrounds follow the brush.
+        The style carries both colours: ``tint`` for the glass and
+        ``energy_tint`` for the opaque energy-saving fallback (unset =
+        follow ``tint``), so both backgrounds follow the brush.
         """
         if not isinstance(style, FrostStyle):
             raise TypeError("setBrush 需要 FrostStyle 实例")
         self.background_style = style
         self.update()
+
+    @property
+    def system_transparency_enabled(self) -> bool:
+        """Whether the Windows transparency switch currently allows glass.
+
+        Always ``True`` on other platforms, when the preference cannot be
+        read, or when the host opted out with
+        ``respect_system_transparency=False``.
+        """
+        watcher = self._transparency_watcher
+        return True if watcher is None else watcher.enabled
 
     def setConfig(self, *args, **kwargs) -> None:
         """Update this backdrop's runtime settings.
@@ -499,6 +605,15 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         if self._shutdown_done or not shiboken6.isValid(self):
             return
         self._shutdown_done = True
+        watcher = self._transparency_watcher
+        self._transparency_watcher = None
+        if watcher is not None:
+            try:
+                watcher.transparencyChanged.disconnect(
+                    self._on_system_transparency_changed
+                )
+            except (RuntimeError, TypeError):
+                pass
         try:
             self._set_capture_excluded(False)
             self._live_capture_active = False
@@ -549,6 +664,34 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         if window is not None and window is not self._host:
             window.installEventFilter(self)
 
+    def _sync_system_transparency(self) -> None:
+        """Bind/unbind the Windows transparency switch for this backdrop."""
+        if self.config.respect_system_transparency:
+            if self._transparency_watcher is None:
+                watcher = shared_transparency_watcher()
+                self._transparency_watcher = watcher
+                watcher.transparencyChanged.connect(
+                    self._on_system_transparency_changed
+                )
+            self._on_system_transparency_changed(self._transparency_watcher.enabled)
+            return
+
+        watcher = self._transparency_watcher
+        self._transparency_watcher = None
+        if watcher is not None:
+            try:
+                watcher.transparencyChanged.disconnect(
+                    self._on_system_transparency_changed
+                )
+            except (RuntimeError, TypeError):
+                pass
+        self.energy.set_forced(False)
+
+    def _on_system_transparency_changed(self, enabled: bool) -> None:
+        # The registry value is the ground truth: while it is off no glass may
+        # be painted, regardless of explicit or focus-driven energy settings.
+        self.energy.set_forced(not enabled)
+
     def _apply_config(self, config: GlassRuntimeSettings) -> None:
         previous = self.config
         self.config = config
@@ -568,6 +711,9 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
             self.energy.set_auto_on_focus_loss(config.auto_energy_on_focus_loss)
         if config.transition_ms != previous.transition_ms:
             self.energy.set_duration(config.transition_ms)
+        if (config.respect_system_transparency
+                != previous.respect_system_transparency):
+            self._sync_system_transparency()
 
         self._update_capture_policy()
         self.update()
@@ -695,6 +841,7 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         # again and restart the wallpaper watcher stopped by shutdown().
         self._shutdown_done = False
         self._sync_window_watch()
+        self._sync_system_transparency()
         self._sync_background_source()
         if self.config.wallpaper:
             self.wallpaper.start_watch()
@@ -720,13 +867,17 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         return pixmap
 
     def _paint_energy(self, painter: QPainter) -> None:
-        # Energy-saving mode is a flat fill; the colour is the brush's tint.
-        painter.fillRect(self.rect(), QColor(self.background_style.tint))
+        # Energy-saving mode is a flat, fully opaque fill; the colour is the
+        # brush's energy tint (``tint`` when ``energy_tint`` is unset).  It
+        # must stay opaque even for a translucent glass tint: this mode
+        # replaces glass whenever glass may not be shown.
+        painter.fillRect(self.rect(), opaque_tint(self.background_style))
         painter.setPen(QPen(QColor(255, 255, 255, 26), 1))
         painter.drawRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5))
 
     def paint_material(self, painter: QPainter, target_rect: QRectF,
-                       global_rect: QRect, style: FrostStyle | None = None) -> None:
+                       global_rect: QRect, style: FrostStyle | None = None,
+                       *, clip: bool = True, lip: bool = True) -> None:
         """Paint the frosted material for ``global_rect`` into ``target_rect``.
 
         ``target_rect`` is in the painter's coordinate system while
@@ -734,8 +885,22 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         source image.  Sibling widgets that need their own brush (for example
         :class:`GlassMenuBar`) call this to stay pixel-continuous with the
         backdrop behind them.
+
+        ``clip=False`` keeps the painter's current clip path instead of
+        replacing it with ``target_rect``: widgets that draw a material inside
+        an already clipped shape (rounded corners, holes) need this, otherwise
+        the frost overlay would repaint the clipped-away area.
+
+        ``lip=False`` skips the 1px top-edge highlight, for surfaces whose top
+        edge is not a real panel edge (see :func:`paint_frost_overlay`).
         """
         style = self.background_style if style is None else style
+        if self.energy.active:
+            # A surface that ignores the energy flag still must not leak glass
+            # while energy-saving mode (or a disabled system transparency
+            # switch) is in effect.
+            painter.fillRect(target_rect, opaque_tint(style))
+            return
         image, target = self.source.processed_region(
             global_rect,
             style.blur,
@@ -760,6 +925,8 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
             style,
             radius=0,
             border=False,
+            clip=clip,
+            lip=lip,
         )
 
     def _paint_normal(self, painter: QPainter) -> None:
@@ -843,13 +1010,14 @@ class GlassPanel(_FrostStyleMixin, QWidget):
     sharp on top of the frost.
     """
 
-    #: Frost material painted by the panel.
-    background_style: FrostStyle = BUBBLE_BACKGROUND_NORMAL
+    #: ``BackdropConfig`` item painted by the panel.
+    default_item: str = "bg"
 
     #: QSS-accessible material fields (``qproperty-frost*``).
     (
-        frostTint, frostOpacity, frostBlur, frostFrost, frostNoise, frostSheen,
-        frostSaturation, frostBrightness, frostBorder, frostRadius, frostVignette,
+        frostTint, frostEnergyTint, frostOpacity, frostBlur, frostFrost,
+        frostNoise, frostSheen, frostSaturation, frostBrightness, frostBorder,
+        frostRadius, frostVignette,
     ) = _frost_properties()
 
     def __init__(self, layout, parent: QWidget | None = None, *,
@@ -859,8 +1027,13 @@ class GlassPanel(_FrostStyleMixin, QWidget):
         # Keep the panel compact in a vertical layout: height follows content.
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.content_layout = layout
+        self._transparency = shared_transparency_watcher()
+        self._transparency.transparencyChanged.connect(self._on_transparency_changed)
         if style is not None:
             self.setBrush(style)
+
+    def _on_transparency_changed(self, _enabled: bool) -> None:
+        self.update()
 
     def setBrush(self, style: FrostStyle) -> None:
         """Set the material painted by this panel."""
@@ -874,6 +1047,12 @@ class GlassPanel(_FrostStyleMixin, QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         style = self.background_style
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        if not self._transparency.enabled:
+            # No glass while Windows transparency effects are off.
+            painter.setClipPath(rounded_path(rect, style.radius))
+            painter.fillRect(rect, opaque_tint(style))
+            painter.end()
+            return
         paint_frost_overlay(
             painter,
             rect,
@@ -984,8 +1163,8 @@ class GlassMenuBar(_FrostStyleMixin, QMenuBar):
     A QMainWindow's menu bar is laid out outside the central widget, so the
     bar cannot be a child of the backdrop.  Instead the bar paints the
     backdrop's blurred source itself with :attr:`background_style`
-    (``BUBBLE_SIDEBAR_NORMAL`` by default), keeping the pixels continuous with
-    the window glass while giving the bar its own brush::
+    (the ``sidebar`` item of ``backdrop.normal`` by default), keeping the
+    pixels continuous with the window glass while giving the bar its own brush::
 
         window = GlassMainWindow()
         window.setMenuBar(GlassMenuBar(window))
@@ -996,13 +1175,14 @@ class GlassMenuBar(_FrostStyleMixin, QMenuBar):
     keep their normal opaque style.
     """
 
-    #: Frost material painted by the bar (sidebar variant by default).
-    background_style: FrostStyle = BUBBLE_SIDEBAR_NORMAL
+    #: ``BackdropConfig`` item painted by the bar (sidebar variant by default).
+    default_item: str = "sidebar"
 
     #: QSS-accessible material fields (``qproperty-frost*``).
     (
-        frostTint, frostOpacity, frostBlur, frostFrost, frostNoise, frostSheen,
-        frostSaturation, frostBrightness, frostBorder, frostRadius, frostVignette,
+        frostTint, frostEnergyTint, frostOpacity, frostBlur, frostFrost,
+        frostNoise, frostSheen, frostSaturation, frostBrightness, frostBorder,
+        frostRadius, frostVignette,
     ) = _frost_properties()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -1014,8 +1194,13 @@ class GlassMenuBar(_FrostStyleMixin, QMenuBar):
         # opaque ``QMenuBar { background-color: ... }`` there is neutralised
         # while the ::item rules keep working.
         self.setStyleSheet('QMenuBar { background: transparent; }')
+        self._transparency = shared_transparency_watcher()
+        self._transparency.transparencyChanged.connect(self._on_transparency_changed)
         self._watched_host: QWidget | None = None
         self._watch_host(self.parentWidget())
+
+    def _on_transparency_changed(self, _enabled: bool) -> None:
+        self.update()
 
     # -- host tracking ----------------------------------------------------
     def _watch_host(self, host: QWidget | None) -> None:
@@ -1051,12 +1236,15 @@ class GlassMenuBar(_FrostStyleMixin, QMenuBar):
         style = self.background_style
         backdrop = self._backdrop()
         if backdrop is None:
-            # No glass window behind us: paint the brush over whatever is
-            # already there (best effort, e.g. inside a plain QMainWindow).
-            paint_frost_overlay(painter, QRectF(self.rect()), style,
-                                radius=0, border=False)
+            if self._transparency.enabled:
+                # No glass window behind us: paint the brush over whatever is
+                # already there (best effort, e.g. a plain QMainWindow).
+                paint_frost_overlay(painter, QRectF(self.rect()), style,
+                                    radius=0, border=False)
+            else:
+                painter.fillRect(self.rect(), opaque_tint(style))
         elif backdrop.energy.active:
-            painter.fillRect(self.rect(), QColor(style.tint))
+            painter.fillRect(self.rect(), opaque_tint(style))
         else:
             global_rect = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
             backdrop.paint_material(painter, QRectF(self.rect()), global_rect, style)
