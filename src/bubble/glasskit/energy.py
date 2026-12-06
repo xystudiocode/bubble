@@ -273,7 +273,10 @@ class EnergyModeController(QObject):
 
     # -- focus / resize ----------------------------------------------------
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
-        if self._detached:
+        # PySide 可能为此 C++ 对象重建 Python 包装（宿主窗口比包装活得久），
+        # 重建出来的对象没有 __init__ 里的属性；按已 detach 处理，避免事件
+        # 分发里抛异常污染解释器状态。
+        if getattr(self, '_detached', True):
             return super().eventFilter(obj, event)
         if obj is self._window:
             event_type = event.type()

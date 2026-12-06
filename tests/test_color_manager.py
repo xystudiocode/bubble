@@ -63,9 +63,9 @@ def test_light_palette(manager):
 
     palette = manager.palette()
     assert palette.accent.name() == '#7046dc'
-    assert palette.hover.name() == '#653fc6'
-    assert palette.pressed.name() == '#5f3cbb'
-    assert palette.disabled.name() == '#8d6be3'
+    assert palette.hover.name() == '#7e59e0'
+    assert palette.pressed.name() == '#8d6be3'
+    assert palette.disabled.name() == '#9b7ee7'
     assert palette.foreground.name() == BLACK_TEXT.lower()
     assert palette.inverse_foreground.name() == WHITE_TEXT.lower()
 
@@ -75,10 +75,10 @@ def test_dark_palette(manager):
     manager.set_dark(True)
 
     palette = manager.palette()
-    assert palette.accent.name() == '#8d6be3'
-    assert palette.hover.name() == '#987ae6'
-    assert palette.pressed.name() == '#785bc1'
-    assert palette.disabled.name() == '#a489e9'
+    assert palette.accent.name() == '#9778e5'
+    assert palette.hover.name() == '#9577e3'
+    assert palette.pressed.name() == '#8f72da'
+    assert palette.disabled.name() == '#b6a1ed'
     assert palette.foreground.name() == WHITE_TEXT.lower()
     assert palette.inverse_foreground.name() == BLACK_TEXT.lower()
 
@@ -123,8 +123,8 @@ def test_stylesheet_contains_required_selectors(manager):
     ):
         assert selector in qss
 
-    # 浅色禁用主题色 #8d6be3 的 60% 透明写法。
-    assert 'rgba(141, 107, 227, 153)' in qss
+    # 浅色禁用主题色 #9778e5 的 60% 透明写法。
+    assert 'rgba(155, 126, 231, 153)' in qss
 
     # accent-fore 只提供文字颜色，背景 / 边框交给 noBg。
     accent_fore = re.search(

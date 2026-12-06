@@ -14,6 +14,7 @@ import sys
 
 import uiml
 
+from bubble.uiml import BubbleWindow
 import bubble.navigate as navmod
 from bubble.QUI import *
 from bubble.color_manager import ColorModeManager
@@ -175,11 +176,11 @@ def _demo_icon() -> QIcon:
     return QIcon(pixmap)
 
 
-class DemoWindow(TitleBarWindow):
+class DemoWindow(BubbleWindow):
     """自定义标题栏 + 内容区侧边栏：整窗接入 ColorModeManager。"""
 
     #: 演示里循环切换的标题栏高度（逻辑像素）
-    _DEMO_HEIGHTS = (32, 40, 48, 56)
+    _DEMO_HEIGHTS = (32, 48, 64, 72, 80, 96)
 
     def __init__(self, manager: ColorModeManager):
         super().__init__(title="自定义标题栏 · NavigationView 示例",
@@ -192,6 +193,8 @@ class DemoWindow(TitleBarWindow):
         self.resize(1180, 760)
         self._init_navigation()
 
+        self.set_title_bar_height(48)
+
         manager.theme_changed.connect(self._on_theme_changed)
         manager.accent_changed.connect(self._on_accent_changed)
         self._sync_theme_button()
@@ -201,29 +204,29 @@ class DemoWindow(TitleBarWindow):
     # 导航（内容区侧边栏）
     # ------------------------------------------------------------------
     def _init_navigation(self) -> None:
-        self._nav = NavigationView()
+        self.nav = NavigationView()
         # initNavigationView 会自动把 nav 加入 body_layout，并把返回/汉堡
         # 按钮迁移到 TitleBar；同时启用内容卡片玻璃与左上圆角。
-        self.title_bar.initNavigationView(self._nav, move_animate_button=True)
+        self.initNavigationView()
         self.title_bar.setSubTitle(self._subtitle_text())
-        self._nav.setAutoHideBack(True)
+        self.nav.setAutoHideBack(True)
 
-        self._nav.addNavItem("\uE80F", "主页", self._home_layout())
-        self._nav.addNavItem("", "文档", _page("文档", "这里是文档内容。"))
-        self._nav.addSeparator("资源")
+        self.nav.addNavItem("\uE80F", "主页", self._home_layout())
+        self.nav.addNavItem("", "文档", _page("文档", "这里是文档内容。"))
+        self.nav.addSeparator("资源")
 
-        dev = self._nav.addNavFoldItem("\uE713", "开发")
+        dev = self.nav.addNavFoldItem("\uE713", "开发")
         dev.addNavItem("\uE774", "网络", _page("网络", "网络相关设置。"))
         dev.addNavItem("\uE703", "蓝牙", _page("蓝牙", "蓝牙相关设置。"))
 
-        self._nav.addSeparateLine()
+        self.nav.addSeparateLine()
 
-        help_item = self._nav.addNavFoldItem(
+        help_item = self.nav.addNavFoldItem(
             "\uE897", "帮助", _page("帮助", "帮助与反馈。"))
         help_item.addNavItem("\uE939", "反馈", _page("反馈", "反馈与建议。"))
         help_item.addNavItem("\uE946", "关于", _page("关于", "NavigationView 示例。"))
-        self._nav.setSettingLayout(_page("设置", "应用设置。"))
-        self._nav.setSelectedNavItem(0)
+        self.nav.setSettingLayout(_page("设置", "应用设置。"))
+        self.nav.setSelectedNavItem(0)
 
     # ------------------------------------------------------------------
     # 颜色托管
@@ -272,17 +275,15 @@ class DemoWindow(TitleBarWindow):
 
     def _apply_color_theme(self) -> None:
         """重建 QSS、玻璃与标题栏配色。"""
+        super()._apply_color_theme()
+
         app = QApplication.instance()
         app.setStyleSheet(_demo_qss(self._manager))
         self._manager.refresh()  # 重新追加 ColorModeManager 的按钮 / Toggle 样式
-        # 按当前主题把玻璃切到 _dark / _light 变体，并刷新窗口玻璃。
-        navmod.apply_glass_theme(self._manager.is_dark())
-        self._apply_glass()
+
         self._sync_glass_button()
-        self._nav.refresh_theme()
         self.title_bar.setSubTitle(self._subtitle_text())
-        self.title_bar.set_subtitle_color(
-            "#5f5f5f" if not self._manager.is_dark() else "#cccccc")
+
         self.update()
 
     def _apply_glass(self) -> None:

@@ -35,7 +35,7 @@ class DemoWindow(QWidget):
         layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(10)
 
-        layout.addWidget(QLabel("ToggleSwitch（打开态使用主题色）"))
+        layout.addWidget(QLabel("ToggleSwitch"))
         layout.addWidget(ToggleSwitch(checked=True))
         layout.addWidget(ToggleSwitch(checked=False))
 
@@ -48,20 +48,20 @@ class DemoWindow(QWidget):
         layout.addWidget(widget2)
 
         layout.addSpacing(8)
-        layout.addWidget(QLabel("QPushButton 样式"))
+        layout.addWidget(QLabel("QPushButton "))
         for text, style in (
             ("Default accent button", "accent"),
-            ("accent（禁用）", "accent"),
+            ("accent disabled", "accent"),
             ("noBg", "noBg"),
             ("noBg + accent-fore", "noBg accent-fore"),
-            ("默认", ""),
-            ("默认（禁用）", "")
+            ("Default", ""),
+            ("Default disabled", "")
         ):
             hlayout = QHBoxLayout()
             button = QPushButton(text)
             uiml.set_style(button, style)
 
-            if '禁用' in text:
+            if 'disabled' in text:
                 button.setEnabled(False)
 
             hlayout.addWidget(button, 0)
@@ -71,10 +71,10 @@ class DemoWindow(QWidget):
         layout.addSpacing(8)
         controls = QHBoxLayout()
         for text, handler in (
-            ("浅色", lambda: manager.set_dark(False)),
-            ("深色", lambda: manager.set_dark(True)),
-            ("跟随系统", lambda: manager.follow_system()),
-            ("Windows 主题色", lambda: manager.use_windows_accent()),
+            ("Light", lambda: manager.set_dark(False)),
+            ("Dark", lambda: manager.set_dark(True)),
+            ("Using System", lambda: manager.follow_system()),
+            ("Windows Accent", lambda: manager.use_windows_accent()),
         ):
             button = QPushButton(text)
             uiml.set_style(button, "noBg")
@@ -82,19 +82,19 @@ class DemoWindow(QWidget):
             controls.addWidget(button)
         layout.addLayout(controls)
 
-        layout.addWidget(QLabel("主题色（RGB hex）"))
+        layout.addWidget(QLabel("Accent (RGB hex)"))
         accent_row = QHBoxLayout()
         self._hex_input = QLineEdit(manager.light_accent.name())
         self._hex_input.setPlaceholderText("#7046DC")
         self._hex_input.editingFinished.connect(self._apply_hex)
         accent_row.addWidget(self._hex_input, 1)
 
-        apply_button = QPushButton("应用")
+        apply_button = QPushButton("Apply")
         uiml.set_style(apply_button, "accent")
         apply_button.clicked.connect(self._apply_hex)
         accent_row.addWidget(apply_button)
 
-        reset_button = QPushButton("还原主题色")
+        reset_button = QPushButton("Reset")
         uiml.set_style(reset_button, "noBg")
         reset_button.clicked.connect(self._reset_accent)
         accent_row.addWidget(reset_button)
@@ -124,10 +124,10 @@ class DemoWindow(QWidget):
         self._hex_input.setText(self._manager.light_accent.name())
 
     def _sync_status(self, *_args) -> None:
-        mode = "深色" if self._manager.is_dark() else "浅色"
-        system = "深色" if self._manager.system_is_dark() else "浅色"
+        mode = "Dark" if self._manager.is_dark() else "Light"
+        system = "Dark" if self._manager.system_is_dark() else "Light"
         self._status.setText(
-            f"当前：{mode} · 系统：{system} · accent {self._manager.accent.name()}"
+            f"Now: {mode} · System: {system} · accent {self._manager.accent.name()}"
         )
 
 

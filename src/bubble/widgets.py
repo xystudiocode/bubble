@@ -1,9 +1,11 @@
 from .QUI import *
 from .i18n import i18nManager
+from .icon import FontIcon
 from dataclasses import dataclass
+from uiml import set_style
 import math
 
-__all__ = ['VScrollArea', 'HScrollArea', 'UnitInputLayout', 'ToggleSwitch', 'DevFlagCard']
+__all__ = ['VScrollArea', 'HScrollArea', 'UnitInputLayout', 'ToggleSwitch', 'DevFlagCard', 'IconInput']
 
 class VScrollArea(QScrollArea):
     def __init__(self, parent=None):
@@ -989,3 +991,423 @@ class ToggleSwitch(QAbstractButton):
             fr = body.adjusted(1.5, 1.5, -1.5, -1.5)
             focus_path.addRoundedRect(fr, fr.height() / 2.0, fr.height() / 2.0)
             painter.drawPath(focus_path)
+
+class _IconButton(QPushButton):
+    """输入框内嵌的图标按钮：固定点击区域，内部用 ``FontIcon`` 居中绘制。"""
+
+    def __init__(
+        self,
+        width: int,
+        height: int,
+        glyph: str = '',
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setFixedSize(width, height)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setAutoDefault(False)
+        self.setDefault(False)
+        set_style(self, 'noBg')
+
+        icon = FontIcon(glyph, parent=self)
+        icon.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        icon.setFocusPolicy(Qt.NoFocus)
+        icon.setAlignment(Qt.AlignCenter)
+        self._icon = icon
+
+    def font_icon(self) -> FontIcon:
+        """按钮内实际绘制字形的 ``FontIcon``。"""
+        return self._icon
+
+    def set_glyph_size(self, size: int) -> None:
+        size = max(1, int(size))
+        self._icon.set_icon_size(size)
+        self._icon.setFixedSize(size, size)
+        self._icon.move((self.width() - size) // 2, (self.height() - size) // 2)
+
+    def set_glyph_color(self, color) -> None:
+        self._icon.set_icon_color(color)
+
+
+class IconInput(QLineEdit):
+    r'''单行输入框：左侧占位文字、右侧图标按钮，聚焦且有内容时显示清除按钮。
+
+    控件本体完全使用 ``QLineEdit`` 的默认样式（边框 / 焦点环 / 选中色 /
+    输入文字），只额外补上两侧占位与内嵌按钮：
+
+    - 左侧：占位文字，输入内容为空时显示，开始输入后消失，字号固定 14px；
+    - 右侧：``FontIcon``（来自 ``icon.py``）图标按钮，点击区域 30×20，
+      点击时触发 ``actionTriggered``；图标字号与左侧占位一致（14px），
+      内容为空时也保持显示，始终可以点击；
+    - 聚焦且输入框有内容时，图标左侧出现一个 30×20 的清除按钮
+      （字形 ``\uE894``，与自定义图标按钮同尺寸），两个按钮之间留 4px
+      间距、互不重叠；点击后清空内容并把焦点留在输入框内。
+
+    动作触发方式：
+
+    - 点击右侧图标按钮；
+    - 回车 / 小键盘回车。``enter_trigger`` 为 ``None`` 时，绑定 ``action``
+      后默认开启，也可用 ``set_enter_trigger(False)`` 关闭。
+
+    绑定动作有两种方式（都会触发）：::
+
+        box = IconInput(left_placeholder='搜索', right_placeholder='\uE721')
+        box.set_action(lambda: print('search'))
+        box.actionTriggered.connect(lambda: print('search signal'))
+
+    注意：占位文字会被裁剪到右侧图标按钮之外，文字过长时自动省略，
+    不会压到按钮上。
+
+    示例::
+
+        box = IconInput(left_placeholder='搜索', right_placeholder='\uE721',
+                        action=do_search)
+        box.set_left_placeholder('搜索文件')
+        box.set_right_placeholder('\uE8B7')
+        box.set_enter_trigger(False)   # 只允许点击图标触发
+        box.placeholder_icon()         # 右侧 FontIcon，可继续微调
+    '''
+
+    #: 浅色 / 深色模式下两侧占位的颜色。
+    PLACEHOLDER_LIGHT = '#5d5d5d'
+    PLACEHOLDER_DARK = '#cccccc'
+
+    #: 占位文字与图标的字号（两侧统一为 14px）。
+    PLACEHOLDER_FONT_SIZE = 14
+
+    #: 右侧自定义图标按钮的尺寸（宽 × 高）。
+    ACTION_BUTTON_WIDTH = 30
+    ACTION_BUTTON_HEIGHT = 20
+
+    #: 清除按钮的尺寸（宽 × 高），与右侧图标按钮保持一致。
+    CLEAR_BUTTON_WIDTH = 30
+    CLEAR_BUTTON_HEIGHT = 20
+
+    #: 清除按钮字形。
+    CLEAR_GLYPH = '\uE894'
+
+    #: 左侧占位文字与右侧图标按钮之间的最小间距。
+    _GAP = 8
+
+    #: 清除按钮与右侧图标按钮之间的间距（两个按钮边缘之间）。
+    _BUTTON_GAP = 4
+
+    #: 点击右侧图标或按回车时触发（不论是否通过 ``set_action`` 绑定回调）。
+    actionTriggered = Signal()
+
+    #: 点击清除按钮清空内容后触发。
+    cleared = Signal()
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        left_placeholder: str = '',
+        right_placeholder: str = '',
+        icon_size: int | None = None,
+        action=None,
+        enter_trigger: bool | None = None,
+    ) -> None:
+        super().__init__(parent)
+
+        self._left_placeholder = ''
+        self._right_placeholder = ''
+        self._icon_size = int(icon_size) if icon_size is not None else None
+        self._action = None
+        #: ``True`` 表示回车开关跟随 ``set_action`` 自动变化。
+        self._enter_trigger_auto = enter_trigger is None
+        self._enter_trigger = (
+            action is not None if enter_trigger is None else bool(enter_trigger)
+        )
+
+        self._action_button = _IconButton(
+            self.ACTION_BUTTON_WIDTH, self.ACTION_BUTTON_HEIGHT, parent=self
+        )
+        self._action_icon = self._action_button.font_icon()
+        self._action_button.clicked.connect(self._trigger_action)
+
+        self._clear_button = _IconButton(
+            self.CLEAR_BUTTON_WIDTH,
+            self.CLEAR_BUTTON_HEIGHT,
+            self.CLEAR_GLYPH,
+            parent=self,
+        )
+        self._clear_icon = self._clear_button.font_icon()
+        self._clear_button.clicked.connect(self._clear_content)
+
+        self.set_action(action)
+        self.textChanged.connect(self._sync_placeholders)
+
+        self.set_left_placeholder(left_placeholder)
+        self.set_right_placeholder(right_placeholder)
+        self._update_icons()
+        self._sync_placeholders()
+
+    # ------------------------------------------------------------------ API
+    def set_left_placeholder(self, text: str | None) -> None:
+        """设置左侧占位文字（空字符串表示不显示）。"""
+        text = '' if text is None else str(text)
+        if text == self._left_placeholder:
+            return
+        self._left_placeholder = text
+        self.update()
+
+    def left_placeholder(self) -> str:
+        return self._left_placeholder
+
+    def set_right_placeholder(self, glyph: str | None) -> None:
+        r"""设置右侧图标（FontIcon 字形，如 ``'\uE721'``；空串表示不显示）。"""
+        glyph = '' if glyph is None else str(glyph)
+        if glyph == self._right_placeholder:
+            return
+        self._right_placeholder = glyph
+        self._action_icon.setText(glyph)
+        self._sync_placeholders()
+        self._update_icons()
+
+    def right_placeholder(self) -> str:
+        return self._right_placeholder
+
+    def set_icon_size(self, size: int | None) -> None:
+        """设置图标的像素字号；``None`` 表示恢复为 14px。"""
+        size = int(size) if size is not None else None
+        if size == self._icon_size:
+            return
+        self._icon_size = size
+        self._update_icons()
+        self.update()
+
+    def icon_size(self) -> int | None:
+        return self._icon_size
+
+    def placeholder_icon(self) -> FontIcon:
+        """右侧图标按钮内的 ``FontIcon``，用于额外微调。"""
+        return self._action_icon
+
+    def action_button(self) -> QPushButton:
+        """右侧 30×20 图标按钮本体。"""
+        return self._action_button
+
+    def clear_button(self) -> QPushButton:
+        """清除按钮本体（聚焦且有内容时显示）。"""
+        return self._clear_button
+
+    def set_action(self, action) -> None:
+        """绑定点击图标 / 回车时执行的操作；``None`` 表示解绑。"""
+        if action is not None and not callable(action):
+            raise TypeError(
+                f'action must be callable or None, got {type(action).__name__}'
+            )
+        self._action = action
+        if self._enter_trigger_auto:
+            self._enter_trigger = action is not None
+
+    def action(self):
+        return self._action
+
+    def set_enter_trigger(self, enabled: bool | None) -> None:
+        """设置回车是否触发操作。
+
+        ``None`` 表示恢复自动模式：绑定了 ``action`` 时开启，否则关闭。
+        """
+        if enabled is None:
+            self._enter_trigger_auto = True
+            self._enter_trigger = self._action is not None
+            return
+        self._enter_trigger_auto = False
+        self._enter_trigger = bool(enabled)
+
+    def enter_trigger(self) -> bool:
+        return self._enter_trigger
+
+    def setPlaceholderText(self, text: str) -> None:  # noqa: N802 - Qt 命名
+        """Qt 原生 placeholder 统一转成左侧占位，避免两套占位重叠绘制。"""
+        self.set_left_placeholder(text)
+
+    def placeholderText(self) -> str:  # noqa: N802 - Qt 命名
+        return self._left_placeholder
+
+    # ------------------------------------------------------------- 占位状态
+    def _sync_placeholders(self) -> None:
+        action_button = getattr(self, '_action_button', None)
+        clear_button = getattr(self, '_clear_button', None)
+        if action_button is None or clear_button is None:
+            return
+
+        # 图标是动作按钮，不再随内容隐藏。
+        show_action = bool(self._right_placeholder)
+        # 用 isHidden() 而不是 isVisible()：父控件还没显示时 isVisible() 恒为 False。
+        if action_button.isHidden() == show_action:
+            action_button.setVisible(show_action)
+
+        show_clear = bool(self.text()) and self.hasFocus()
+        if clear_button.isHidden() == show_clear:
+            clear_button.setVisible(show_clear)
+        self.update()
+
+    def _clear_content(self) -> None:
+        """清空输入内容，并把焦点留在输入框内。"""
+        had_text = bool(self.text())
+        if had_text:
+            self.clear()
+        self.setFocus(Qt.MouseFocusReason)
+        if had_text:
+            self.cleared.emit()
+
+    def _trigger_action(self) -> None:
+        self.actionTriggered.emit()
+        action = self._action
+        if action is not None:
+            action()
+
+    def _placeholder_color(self) -> QColor:
+        base = self.palette().color(QPalette.Base)
+        key = self.PLACEHOLDER_DARK if base.lightness() < 128 else self.PLACEHOLDER_LIGHT
+        return QColor(key)
+
+    def _placeholder_font(self) -> QFont:
+        """占位文字用的字体：字号固定 14px，其余跟随输入框。"""
+        font = QFont(self.font())
+        font.setPixelSize(self.PLACEHOLDER_FONT_SIZE)
+        return font
+
+    def _effective_icon_size(self) -> int:
+        if self._icon_size is not None:
+            return max(1, self._icon_size)
+        return self.PLACEHOLDER_FONT_SIZE
+
+    def _text_rect(self) -> QRect:
+        """输入区内容矩形（与 QLineEdit 绘制文字时的位置一致）。"""
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        rect = self.style().subElementRect(QStyle.SE_LineEditContents, option, self)
+        margins = self.textMargins()
+        return rect.adjusted(
+            margins.left(), margins.top(), -margins.right(), -margins.bottom()
+        )
+
+    def _side_inset(self) -> int:
+        """左侧占位到控件边缘的距离；右侧按钮沿用同一距离，保证两侧相等。"""
+        return max(0, self._text_rect().x() - self.contentsRect().x())
+
+    def _action_button_rect(self) -> QRect:
+        """右侧图标按钮的位置：贴住内容区右边缘并垂直居中。"""
+        contents = self.contentsRect()
+        right = contents.x() + contents.width() - self._side_inset()
+        text_rect = self._text_rect()
+        top = text_rect.y() + (text_rect.height() - self.ACTION_BUTTON_HEIGHT) // 2
+        return QRect(
+            right - self.ACTION_BUTTON_WIDTH,
+            top,
+            self.ACTION_BUTTON_WIDTH,
+            self.ACTION_BUTTON_HEIGHT,
+        )
+
+    def _clear_button_rect(self) -> QRect:
+        """清除按钮的位置：与右侧图标按钮边缘相隔 ``_BUTTON_GAP``，垂直居中。"""
+        action_rect = self._action_button_rect()
+        if self._right_placeholder:
+            left = action_rect.x() - self._BUTTON_GAP - self.CLEAR_BUTTON_WIDTH
+        else:
+            # 没有自定义图标时，清除按钮直接贴右边缘。
+            left = action_rect.x() + action_rect.width() - self.CLEAR_BUTTON_WIDTH
+
+        top = action_rect.y() + (action_rect.height() - self.CLEAR_BUTTON_HEIGHT) // 2
+        return QRect(
+            left,
+            top,
+            self.CLEAR_BUTTON_WIDTH,
+            self.CLEAR_BUTTON_HEIGHT,
+        )
+
+    def _left_placeholder_rect(self) -> QRect:
+        rect = self._text_rect()
+        if self._right_placeholder and not self.text():
+            right = self._action_button_rect().x() - self._GAP
+            rect.setWidth(max(0, right - rect.x()))
+        return rect
+
+    def _sync_text_margins(self) -> None:
+        """给右侧按钮预留输入区域，避免长文本 / 光标跑到按钮下面。"""
+        contents = self.contentsRect()
+        if self._right_placeholder:
+            clear = self._clear_button_rect()
+            reserve = contents.x() + contents.width() - clear.x() + self._BUTTON_GAP
+        else:
+            reserve = (
+                self._side_inset() + self.CLEAR_BUTTON_WIDTH + self._BUTTON_GAP
+            )
+        margins = self.textMargins()
+        if margins.right() != reserve:
+            self.setTextMargins(
+                margins.left(), margins.top(), reserve, margins.bottom()
+            )
+
+    def _update_icons(self) -> None:
+        """同步图标字号 / 颜色、按钮位置和右侧文字留白。"""
+        action_button = getattr(self, '_action_button', None)
+        if action_button is None:
+            return
+
+        size = self._effective_icon_size()
+        color = self._placeholder_color()
+        for button in (self._action_button, self._clear_button):
+            button.set_glyph_size(size)
+            button.set_glyph_color(color)
+
+        self._action_button.setGeometry(self._action_button_rect())
+        self._clear_button.setGeometry(self._clear_button_rect())
+        self._sync_text_margins()
+
+    # ------------------------------------------------------------------ Qt
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._update_icons()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.PaletteChange, QEvent.FontChange, QEvent.StyleChange):
+            self._update_icons()
+            self._sync_placeholders()
+            self.update()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._update_icons()
+        self._sync_placeholders()
+
+    def focusInEvent(self, event: QFocusEvent) -> None:
+        super().focusInEvent(event)
+        self._sync_placeholders()
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        super().focusOutEvent(event)
+        self._sync_placeholders()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._enter_trigger and event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self._trigger_action()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        if self.text() or not self._left_placeholder:
+            return
+
+        rect = self._left_placeholder_rect()
+        if rect.width() <= 0:
+            return
+
+        font = self._placeholder_font()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        painter.setFont(font)
+        painter.setPen(self._placeholder_color())
+        text = QFontMetricsF(font).elidedText(
+            self._left_placeholder, Qt.ElideRight, float(rect.width())
+        )
+        painter.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter, text)

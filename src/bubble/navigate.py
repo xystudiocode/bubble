@@ -38,6 +38,8 @@ import warnings
 from enum import Enum, auto
 from typing import Callable
 
+import shiboken6
+
 from .icon import FontIcon, _FONT_FAMILIES
 from .i18n import i18nManager
 
@@ -63,6 +65,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QFontMetricsF,
     QImage,
     QPainter,
     QPainterPath,
@@ -89,6 +92,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from typing import TYPE_CHECKING
+
 from typing import Optional
 import weakref
 from .glasskit import (
@@ -101,6 +106,10 @@ from .glasskit import (
 )
 from .glasskit import config as glass_config
 from .glasskit.glass import GlassBackdrop, GlassWindowBase
+from .glasskit.config import backdrop
+
+if TYPE_CHECKING:
+    from .color_manager import ColorModeManager
 
 from PySide6.QtWidgets import *
 from PySide6.QtCore import *
@@ -2549,7 +2558,7 @@ class HighLightPanel(QWidget):
 
     BG = QColor("#272727")
     RADIUS = 16
-    PADDING = 36
+    PADDING = 0
 
     def __init__(self, parent=None, navigation=None):
         super().__init__(parent)
@@ -2566,7 +2575,7 @@ class HighLightPanel(QWidget):
         self._corner_patch = True
         self.setAutoFillBackground(False)
         self._layout = QVBoxLayout(self)
-        self._base_top = self.PADDING - 6
+        self._base_top = self.PADDING
         self._layout.setContentsMargins(
             self.PADDING, self._base_top, self.PADDING, self.PADDING - 3
         )
@@ -5426,6 +5435,10 @@ class NavigationView(GlassWindowBase):
         super().changeEvent(event)
 
     def event(self, event):
+        # 防御：检查事件对象的 C++ 实例是否仍然存在
+        if not shiboken6.isValid(event):
+            return super().event(event)  # 或直接 return False
+
         if event.type() == QEvent.Type.WindowDeactivate:
             self._handle_activation_change()
         elif event.type() == QEvent.Type.ParentChange:
@@ -6155,7 +6168,16 @@ class CaptionButton(FontIcon):
 
 
 class _TitleLabel(QLabel):
-    """会自动省略末尾的标题文本（窗口变窄时显示 …）。"""
+    """会自动省略末尾的标题文本（窗口变窄时显示 …）。
+
+    宽度与省略的判定必须使用同一套字体度量：``QFontMetrics`` 的
+    ``horizontalAdvance()`` 返回整数像素（小数部分被舍入掉），而
+    ``elidedText()`` 按字符排版的精确（小数）宽度判断。若 ``sizeHint()``
+    用整数宽度，标签在刚好“够宽”时仍会差零点几像素，于是初始化后一直停在
+    省略号上；而窗口继续放大时标题区已经达到 ``sizeHint()``，标签宽度不再
+    变化、收不到 ``resizeEvent``，省略号就永远留下来了。因此 ``sizeHint()``
+    改用 ``QFontMetricsF`` 并向上取整。
+    """
 
     def __init__(self, text: str = "", parent=None,
                  object_name: str = "TitleBarTitle"):
@@ -6175,14 +6197,18 @@ class _TitleLabel(QLabel):
         return self._full_text
 
     def sizeHint(self) -> QSize:
-        """按完整文本给出尺寸提示，实际显示时再按可用宽度省略。"""
-        metrics = QFontMetrics(self.font())
-        return QSize(metrics.horizontalAdvance(self._full_text),
-                     metrics.height())
+        """按完整文本给出尺寸提示，实际显示时再按可用宽度省略。
+
+        宽度向上取整：整数宽度会舍入掉小数部分，而 ``elidedText()`` 按精确
+        宽度判定，标签“刚好够宽”时会一直放不下完整文本（见类文档）。
+        """
+        metrics = QFontMetricsF(self.font())
+        return QSize(math.ceil(metrics.horizontalAdvance(self._full_text)),
+                     math.ceil(metrics.height()))
 
     def minimumSizeHint(self) -> QSize:
-        metrics = QFontMetrics(self.font())
-        return QSize(0, metrics.height())
+        metrics = QFontMetricsF(self.font())
+        return QSize(0, math.ceil(metrics.height()))
 
     def _update_elide(self):
         available = max(0, self.width())
@@ -6194,6 +6220,7 @@ class _TitleLabel(QLabel):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+
         self._update_elide()
 
     def changeEvent(self, event):
@@ -9118,3 +9145,53 @@ class TitleBarMainWindow(_WindowsFrameMixin, QMainWindow):
 
     def is_dark(self) -> bool:
         return self._title_bar.is_dark()
+
+class BubbleWindow(TitleBarWindow):
+    """自定义标题栏 + 窗口级玻璃：整窗接入 ColorModeManager。"""
+
+    def __init__(self, title: str = "Bubble UI Window", icon: Optional[QIcon] = None,
+                 parent=None, *, height: Optional[int] = None,
+                 native_caption: bool = True,
+                 dark: Optional[bool] = None, auto_theme: bool = True,
+                 rounded: bool = True,
+                 glass_backdrop=None):
+        super().__init__(
+            title=title,
+            icon=icon,
+            parent=parent,
+            height=height,
+            native_caption=native_caption,
+            dark=dark,
+            auto_theme=auto_theme,
+            rounded=rounded,
+            glass_backdrop=glass_backdrop,
+        )
+
+        self._manager: Optional[ColorModeManager] = None
+        self.nav: Optional[NavigationView] = None
+
+    def initNavigationView(self, move_button: bool=True):
+        self.title_bar.initNavigationView(self.nav, move_button)
+
+    def _on_theme_changed(self, dark: bool) -> None:
+        self._apply_color_theme()
+
+    def _apply_color_theme(self) -> None:
+        """重建 QSS / 玻璃 / 标题栏配色。"""
+        # 按当前主题切换玻璃的 _dark / _light 变体，并刷新窗口玻璃。
+        if self._manager is None:
+            return
+        if self.nav is not None:
+            self.nav.refresh_theme()
+
+        # 按当前主题把玻璃切到 _dark / _light 变体，并刷新窗口玻璃。
+        apply_glass_theme(self._manager.is_dark())
+        self._apply_glass()
+
+        self.title_bar.set_subtitle_color(
+            "#5f5f5f" if not self._manager.is_dark() else "#cccccc")
+        self.update()
+
+    def _apply_glass(self) -> None:
+        """应用整窗玻璃（无侧边栏时内容区与标题栏是同一块玻璃）。"""
+        self.setGlassBackdrop(backdrop.defaultConfig)

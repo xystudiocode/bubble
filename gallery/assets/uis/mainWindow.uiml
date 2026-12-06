@@ -6,11 +6,11 @@
             <backdropConfig config="sidebar" theme="dark" />
             <backdropConfig config="sidebar" theme="light" />
         </defineBackdrop>
-        <useBackdrop backdrop="thin" />
+        <useBackdrop backdrop="normal" />
     </bubble::Window.backdrop>
     <bubble::Window.titlebar height=48>
         <layout direction="h">
-            <QLineEdit />
+            <bubble::IconInput FixedWidth=600 leftPlaceholder="Search controls or samples..." rightPlaceholder="&#xE721;"  />
         </layout>
     </bubble::Window.titlebar>
     <content>

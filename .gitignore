@@ -328,3 +328,5 @@ docs/*
 .github
 .components
 codeIndex.md
+
+gallery/header/

@@ -69,12 +69,12 @@ _normal.addItem("bg_dark", FrostStyle(
 ))
 _normal.addItem("bg_light", FrostStyle(
     tint="#f9f9f9",
-    opacity=90,
-    blur=96,
+    opacity=95,
+    blur=128,
     frost=0,
     noise=0,
     sheen=0,
-    saturation=50,
+    saturation=80,
     brightness=100,
 ))
 
@@ -97,7 +97,7 @@ _normal.addItem("sidebar_light", FrostStyle(
     noise=0,
     sheen=0,
     saturation=80,
-    brightness=100,
+    brightness=120,
 ))
 
 #: 导航 flyout 玻璃（圆角 4px）。
@@ -174,13 +174,13 @@ _thin.addItem("bg_dark", FrostStyle(
 ))
 _thin.addItem("bg_light", FrostStyle(
     tint="#f3f3f3",
-    opacity=60,
-    blur=24,
-    frost=20,
+    opacity=80,
+    blur=128,
+    frost=0,
     noise=0,
-    sheen=15,
-    saturation=100,
-    brightness=105,
+    sheen=0,
+    saturation=70,
+    brightness=75,
 ))
 
 _thin.addItem("sidebar_dark", FrostStyle(
@@ -195,15 +195,14 @@ _thin.addItem("sidebar_dark", FrostStyle(
     brightness=55,
 ))
 _thin.addItem("sidebar_light", FrostStyle(
-    tint="#ffffff",
-    energy_tint="#f3f3f3",
-    opacity=60,
+    tint="#e8e8e8",
+    opacity=70,
     blur=128,
     frost=0,
     noise=0,
     sheen=00,
-    saturation=70,
-    brightness=80,
+    saturation=60,
+    brightness=100,
 ))
 
 __all__ = [

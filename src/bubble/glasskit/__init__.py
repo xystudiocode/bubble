@@ -15,6 +15,9 @@ The package contains the reusable pieces only:
   default configuration.  ``bubble.navigate.apply_glass_theme`` calls
   ``backdrop.setDark()`` and refreshes the live windows / navigation views.
 * :class:`BlurredGlassPanel` -- blur the content underneath one widget.
+* :class:`GlassPanel` -- in-app frost card; pass ``blur_source`` to blur the
+  application content painted behind it (window-level glass uses
+  :class:`GlassBackdrop` instead).
 * :class:`DesktopSource` -- capture the screen and supply blurred regions for
   live window-level glass.
 * :class:`WallpaperSource` -- static system-wallpaper backdrop that reloads

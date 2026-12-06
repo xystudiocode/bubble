@@ -13,54 +13,14 @@ from PySide6.QtCore import Qt
 
 from .i18n import i18nManager
 
-from .widgets import ToggleSwitch, UnitInputLayout
+from .widgets import ToggleSwitch, UnitInputLayout, IconInput
 from .cards import Expander, PressableRow, create_expander_row, Card, ContentCard, _add_smart
-from .navigate import NavigationView, TitleBarWindow, apply_glass_theme
+from .navigate import NavigationView, TitleBarWindow, apply_glass_theme, BubbleWindow
 from .icon import FontIcon
 from .color_manager import ColorModeManager
 from .glasskit.config import backdrop
 
 from typing import Any, Optional
-
-class BubbleWindow(TitleBarWindow):
-    """自定义标题栏 + 窗口级玻璃：整窗接入 ColorModeManager。"""
-
-    def __init__(self, title: str = "Bubble UI Window", icon: Optional[QIcon] = None,
-                 parent=None, *, height: Optional[int] = None,
-                 native_caption: bool = True,
-                 dark: Optional[bool] = None, auto_theme: bool = True,
-                 rounded: bool = True,
-                 glass_backdrop=None):
-        super().__init__(
-            title=title,
-            icon=icon,
-            parent=parent,
-            height=height,
-            native_caption=native_caption,
-            dark=dark,
-            auto_theme=auto_theme,
-            rounded=rounded,
-            glass_backdrop=glass_backdrop,
-        )
-
-        self._manager: Optional[ColorModeManager] = None
-
-    def _on_theme_changed(self, dark: bool) -> None:
-        self._apply_color_theme()
-
-    def _apply_color_theme(self) -> None:
-        """重建 QSS / 玻璃 / 标题栏配色。"""
-        # 按当前主题切换玻璃的 _dark / _light 变体，并刷新窗口玻璃。
-        if self._manager is None:
-            return
-
-        apply_glass_theme(self._manager.is_dark())
-        self._apply_glass()
-        self.update()
-
-    def _apply_glass(self) -> None:
-        """应用整窗玻璃（无侧边栏时内容区与标题栏是同一块玻璃）。"""
-        self.setGlassBackdrop(backdrop.defaultConfig)
 
 __all__ = [
     'register_parser', 'widget_replacer', 'widget_parser', 'layout_parser',
@@ -134,6 +94,38 @@ def _find_key(d: list[dict], key: str) -> list[dict]:
             out.append(value)
     return out
 
+def _apply_widget_properties(widget, ui_data: dict[str, Any], consumed=()) -> None:
+    '''应用自定义组件未消费的 XML 属性。
+
+    ``bubble`` 的自定义组件解析器会绕过 uiml 默认的 ``set<Key>`` 属性处理，
+    因此 ``FixedWidth`` / ``MinimumWidth`` 之类的设定会失效。这里按与 uiml
+    默认解析器相同的规则补齐；找不到 setter 的属性静默忽略。
+    '''
+    for key, value in ui_data.items():
+        if key in ('name', 'type') or key in consumed:
+            continue
+
+        if isinstance(value, str):
+            value = uiml.replacer_chain.run(value)
+
+        # 宽高允许在 XML 里写成字符串（如 FixedWidth="300"）。
+        if isinstance(value, str) and key.endswith(('Width', 'Height')):
+            try:
+                value = int(value)
+            except ValueError:
+                pass
+
+        setter = getattr(widget, f'set{key}', None)
+        if setter is None and key.lower() == 'width':
+            # QWidget 没有 setWidth；Width 按固定宽度处理。
+            setter = getattr(widget, 'setFixedWidth', None)
+        if not callable(setter):
+            continue
+        try:
+            setter(value)
+        except (TypeError, ValueError):
+            pass
+
 def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
     from PySide6.QtCore import QEasingCurve
 
@@ -144,7 +136,7 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
 
         for key in list(ui_data.keys()):  # 用 list 复制键，避免遍历时修改字典结构
             if key not in ('name', 'type'):
-                ui_data[key] = widget_replacer(ui_data[key])
+                ui_data[key] = uiml.replacer_chain.run(ui_data[key])
 
         headericon = ui_data.get('headerIcon', None)
 
@@ -215,7 +207,7 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
                 'content': PressableRow(layout, pressed)
             }
     elif ui_data['type'] == 'bubble::fonticon':
-        widget = FontIcon(widget_replacer(ui_data.get('glyph', '')), size=ui_data.get('size', 14), color=ui_data.get('color', None))
+        widget = FontIcon(uiml.replacer_chain.run(ui_data.get('glyph', '')), size=ui_data.get('size', 14), color=ui_data.get('color', None))
 
         return {
             'name': ui_data.get('name'), 
@@ -242,7 +234,7 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
 
         for key in list(ui_data.keys()):  # 用 list 复制键，避免遍历时修改字典结构
             if key not in ('name', 'type'):
-                ui_data[key] = widget_replacer(ui_data[key])
+                ui_data[key] = uiml.replacer_chain.run(ui_data[key])
 
         headericon = ui_data.get('headerIcon', None)
 
@@ -304,6 +296,31 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
 
         return {
             'name': ui_data.get('name'), 
+            'content': widget
+        }
+    elif ui_data['type'] == 'bubble::IconInput':
+        widget = IconInput(
+            left_placeholder = uiml.replacer_chain.run(ui_data.get('leftPlaceholder', '')),
+            right_placeholder = uiml.replacer_chain.run(ui_data.get('rightPlaceholder', '')),
+            icon_size = ui_data.get('iconSize', None),
+            action = ui_data.get('action', None),
+            enter_trigger = ui_data.get('enterTrigger', ui_data.get('enter_trigger', None)),
+        )
+
+        for sign, func in ui_data.get('signals', {}).items():
+            getattr(widget, sign).connect(func) # 连接信号，需要专门处理
+
+        # 自定义解析器跳过了 uiml 通用的 set<Key> 处理，补上 FixedWidth 等属性。
+        _apply_widget_properties(
+            widget, ui_data,
+            consumed = (
+                'leftPlaceholder', 'rightPlaceholder', 'iconSize',
+                'action', 'enterTrigger', 'enter_trigger', 'signals',
+            ),
+        )
+
+        return {
+            'name': ui_data.get('name'),
             'content': widget
         }
     elif ui_data['type'] == 'bubble::Window':
@@ -374,7 +391,10 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
             widget = uiml.UIMLLayout(uiml.compile_ui(ui_content_list[0])).show()
             
             if ui_content_list[0]['type'] == 'bubble::NavigationView':
-                window.title_bar.initNavigationView(widget) # 特殊操作
+                window.nav = widget
+                window.initNavigationView(move_button=ui_content_list[0].get('move_button', True))
+
+                print(window.title_bar._nav_view)
             else:
                 _add_smart(window.body_layout, widget)
 
@@ -390,11 +410,6 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
             'content': navigation_view
         }
 
-def _load_navigationView(window: TitleBarWindow, ui_data, namespace, additional):
-    print(ui_data)
-
-    window.title_bar.initNavigationView(NavigationView())
-    
 class BubbleLayout(uiml.UIMLLayout):
     def __init__(self, list=None):
         super().__init__(list)
@@ -411,16 +426,13 @@ class BubbleLayout(uiml.UIMLLayout):
             }
         return super().layout_loader(current, part) # 交给 UIML 进行操作
 
-    def subelement_finder(self, current, next):
-        # 从 inputs 和 combos 中查找子元素
-        direction = current.get('direction', '').lower()
+    def subelements(self, current):
+        # `u` 布局的子元素在 inputs / combos 里，不在 content 里
+        direction = str(current.get('direction', '')).lower()
 
         if direction == 'u':
-            for child in current.get('inputs', []) + current.get('combos', []):
-                if child.get('name') == next:
-                    found = child
-                    return found
-        return super().subelement_finder(current, next)
+            return list(current.get('inputs', [])) + list(current.get('combos', []))
+        return super().subelements(current)
     
     def extend_layout(self, list_info):
         if list_info['direction'].lower() == 'u':
@@ -513,12 +525,12 @@ def register_parser(i18n: i18nManager | None = None, reset: bool = False):
 
 def load_layout(file_path):
     '''Easy add layout.'''
-    return uiml.UIMLLayout(uiml.compile_ui_file(file_path)).show()
+    return uiml.UIMLLayout(uiml.compile_ui_file(file_path))
 
-def init_window(file_path: str, manager: ColorModeManager):
-    window = load_layout(file_path)
+def init_window(window_input: uiml.UIMLLayout, manager: ColorModeManager):
+    window = window_input.show()
     if not isinstance(window, BubbleWindow):
-        raise TypeError('`init_window` function must use bubble.navigation.TitleBarMainWindow()')
+        raise TypeError(f'`init_window` function must use bubble.navigation.BubbleWindow(), got {type(window)}')
 
     window._manager = manager
     manager.theme_changed.connect(window._on_theme_changed)

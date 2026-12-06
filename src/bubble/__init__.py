@@ -7,4 +7,5 @@ from . import (cards, color_manager, i18n, icon, uiWindow, widgets, styles, uiml
 from . import (glasskit, levels)
 from . import QUI 
 
+__version__ = '0.5.3-alpha10'
 __all__ = ['cards', 'color_manager', 'i18n', 'icon', 'uiWindow', 'widgets', 'styles', 'uiml', 'navigate', 'QUI', 'glasskit', 'levels' ]

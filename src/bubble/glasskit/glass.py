@@ -340,6 +340,142 @@ class BlurSource(Protocol):
     def source_revision(self) -> int: ...
 
 
+class _BlurredUnderlay:
+    """Render and blur the widget content behind one glass surface.
+
+    The helper is shared by the in-app glass widgets.  It maps the surface's
+    rectangle into a *source* widget, renders that source (`QWidget.grab`, or
+    ``render_source_image`` when the source implements :class:`BlurSource`) and
+    returns the blurred crop plus its paint position.
+
+    Results are cached by source revision, surface geometry and the source-image
+    controls (``blur`` / ``brightness`` / ``saturation``), so ordinary repaints
+    (hover, animation, focus change) do not re-grab or re-blur anything.  A
+    plain ``QWidget`` source has no revision; call :meth:`invalidate` (exposed as
+    ``invalidateBlur()`` on the widgets) when its content changes, or implement
+    ``source_revision()`` to let the cache invalidate itself.
+    """
+
+    def __init__(self, owner: QWidget) -> None:
+        self._owner = owner
+        self._source: QWidget | None = None
+        self._key: tuple | None = None
+        self._image: QImage | None = None
+        self._position = QPointF(0.0, 0.0)
+        self._manual_revision = 0
+
+    # -- source ------------------------------------------------------------
+    def source(self) -> "QWidget | None":
+        return self._source
+
+    def set_source(self, source: "QWidget | None") -> None:
+        if source is self._source:
+            return
+        if source is not None and not isinstance(source, QWidget):
+            raise TypeError("blur source 必须是 QWidget")
+        if (source is not None
+                and not callable(getattr(source, "render_source_image", None))
+                and (source is self._owner or source.isAncestorOf(self._owner))):
+            raise ValueError(
+                "blur source 不能是玻璃面板本身或它的祖先控件："
+                "抓取祖先会把玻璃面板自身也画进背景，请改用背后的兄弟"
+                "控件，或让 source 实现 render_source_image()"
+            )
+        self._source = source
+        self.invalidate()
+
+    def invalidate(self) -> None:
+        self._key = None
+        self._image = None
+        self._position = QPointF(0.0, 0.0)
+        self._manual_revision += 1
+
+    # -- rendering ---------------------------------------------------------
+    def image_for(self, style: FrostStyle) -> "tuple[QImage, QPointF] | None":
+        """Return ``(blurred_image, top_left)`` in the owner's coordinates."""
+        source = self._source
+        owner = self._owner
+        if source is None or not shiboken6.isValid(source):
+            return None
+
+        try:
+            offset = source.mapFromGlobal(owner.mapToGlobal(QPoint(0, 0)))
+            source_dpr = max(1.0, float(source.devicePixelRatioF()))
+        except RuntimeError:
+            return None
+
+        revision_fn = getattr(source, "source_revision", None)
+        revision = (int(revision_fn()) if callable(revision_fn)
+                    else self._manual_revision)
+        blur = int(style.blur)
+        brightness = int(style.brightness)
+        saturation = int(style.saturation)
+        key = (
+            id(source), revision,
+            offset.x(), offset.y(), owner.width(), owner.height(), source_dpr,
+            blur, brightness, saturation, source.width(), source.height(),
+        )
+        if key == self._key:
+            if self._image is None:
+                return None
+            return self._image, QPointF(self._position)
+        self._key = key
+        self._image = None
+
+        render = getattr(source, "render_source_image", None)
+        if callable(render):
+            image = render()
+        else:
+            if source is owner or source.isAncestorOf(owner):
+                raise ValueError(
+                    "blur source 不能是玻璃面板本身或它的祖先控件："
+                    "抓取祖先会把玻璃面板自身也画进背景，请改用背后的"
+                    "兄弟控件，或让 source 实现 render_source_image()"
+                )
+            image = source.grab().toImage()
+        if image is None or image.isNull():
+            return None
+
+        image_dpr = float(image.devicePixelRatio() or 0.0)
+        if image_dpr <= 0.0:
+            image_dpr = source_dpr
+        logical_size = QSizeF(image.width() / image_dpr,
+                              image.height() / image_dpr)
+
+        # Padding lets the blur kernel see real pixels across the surface edge.
+        pad = max(10, blur * 2 + 10)
+        region = QRectF(
+            offset.x() - pad, offset.y() - pad,
+            owner.width() + pad * 2, owner.height() + pad * 2,
+        ).intersected(QRectF(0.0, 0.0, logical_size.width(),
+                             logical_size.height()))
+        if region.isEmpty():
+            return None
+
+        pixel_rect = QRect(
+            int(round(region.x() * image_dpr)),
+            int(round(region.y() * image_dpr)),
+            max(1, int(round(region.width() * image_dpr))),
+            max(1, int(round(region.height() * image_dpr))),
+        ).intersected(image.rect())
+        if pixel_rect.isEmpty():
+            return None
+
+        blurred = blur_qimage(
+            image.copy(pixel_rect),
+            max(0.0, float(blur) * image_dpr),
+            brightness,
+            saturation,
+        )
+        blurred.setDevicePixelRatio(image_dpr)
+        self._image = blurred
+        self._position = QPointF(
+            pixel_rect.x() / image_dpr - offset.x(),
+            pixel_rect.y() / image_dpr - offset.y(),
+        )
+        return blurred, QPointF(self._position)
+
+
 class BlurredGlassPanel(QWidget):
     """A glass pane that blurs the content of a sibling/parent source widget.
 
@@ -1003,11 +1139,24 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
 class GlassPanel(_FrostStyleMixin, QWidget):
     """Rounded frost card painted on top of a glass window.
 
-    Unlike :class:`GlassBackdrop` it captures nothing: it simply layers a
-    :class:`FrostStyle` material over whatever is already behind it (normally a
-    backdrop), so it can be used as a header bar, sidebar card or floating
-    badge.  Put the panel's widgets into :attr:`content_layout`; they stay
-    sharp on top of the frost.
+    Unlike :class:`GlassBackdrop` it captures nothing by default: it simply
+    layers a :class:`FrostStyle` material over whatever is already behind it,
+    so it can be used as a header bar, sidebar card or floating badge.  Put the
+    panel's widgets into :attr:`content_layout`; they stay sharp on top of the
+    frost.
+
+    In-app glass blur needs the content underneath, so pass ``blur_source`` (or
+    call :meth:`setBlurSource`) with the widget that paints the background
+    behind the panel.  The panel renders that source, blurs it with the
+    material's ``blur`` / ``brightness`` / ``saturation`` and paints it under
+    the frost.  Without a source those three fields are inert (there is nothing
+    to sample), which also keeps the panel cheap for plain tinted cards.
+
+    The source may implement :class:`BlurSource` (``render_source_image`` /
+    ``source_revision``); a plain ``QWidget`` is grabbed instead.  A plain
+    source must not be the panel itself or one of its ancestors (the grab would
+    contain the panel, producing a recursive paint); call :meth:`invalidateBlur`
+    when its content changes, since it has no revision to invalidate the cache.
     """
 
     #: ``BackdropConfig`` item painted by the panel.
@@ -1021,16 +1170,20 @@ class GlassPanel(_FrostStyleMixin, QWidget):
     ) = _frost_properties()
 
     def __init__(self, layout, parent: QWidget | None = None, *,
-                 style: FrostStyle | None = None) -> None:
+                 style: FrostStyle | None = None,
+                 blur_source: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAutoFillBackground(False)
         # Keep the panel compact in a vertical layout: height follows content.
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.content_layout = layout
+        self._underlay = _BlurredUnderlay(self)
         self._transparency = shared_transparency_watcher()
         self._transparency.transparencyChanged.connect(self._on_transparency_changed)
         if style is not None:
             self.setBrush(style)
+        if blur_source is not None:
+            self.setBlurSource(blur_source)
 
     def _on_transparency_changed(self, _enabled: bool) -> None:
         self.update()
@@ -1042,17 +1195,52 @@ class GlassPanel(_FrostStyleMixin, QWidget):
         self.background_style = style
         self.update()
 
+    # -- in-app blur ------------------------------------------------------
+    def setBlurSource(self, source: "QWidget | None") -> None:
+        """Blur the content rendered by ``source`` behind this panel.
+
+        ``None`` removes the underlay and returns to a plain painted material
+        (``blur`` / ``brightness`` / ``saturation`` then have no effect).
+        """
+        self._underlay.set_source(source)
+        self.update()
+
+    def blurSource(self) -> "QWidget | None":
+        """Widget whose rendered content is blurred behind the panel."""
+        return self._underlay.source()
+
+    def invalidateBlur(self) -> None:
+        """Drop the cached blurred underlay (e.g. its source just repainted)."""
+        self._underlay.invalidate()
+        self.update()
+
+    # -- painting ---------------------------------------------------------
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         style = self.background_style
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = rounded_path(rect, style.radius)
         if not self._transparency.enabled:
             # No glass while Windows transparency effects are off.
-            painter.setClipPath(rounded_path(rect, style.radius))
+            painter.setClipPath(path)
             painter.fillRect(rect, opaque_tint(style))
             painter.end()
             return
+
+        # The source-image controls only mean something when we have content
+        # to sample; otherwise keep the plain material path (no grab, no blur).
+        if (self._underlay.source() is not None
+                and (style.blur > 0 or style.brightness != 100
+                     or style.saturation != 100)):
+            underlay = self._underlay.image_for(style)
+            if underlay is not None:
+                image, position = underlay
+                painter.save()
+                painter.setClipPath(path)
+                painter.drawImage(position, image)
+                painter.restore()
+
         paint_frost_overlay(
             painter,
             rect,
