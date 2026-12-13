@@ -91,7 +91,7 @@ _normal.addItem("sidebar_dark", FrostStyle(
 ))
 _normal.addItem("sidebar_light", FrostStyle(
     tint="#f3f3f3",
-    opacity=95,
+    opacity=85,
     blur=96,
     frost=0,
     noise=0,
@@ -203,6 +203,53 @@ _thin.addItem("sidebar_light", FrostStyle(
     sheen=00,
     saturation=60,
     brightness=100,
+))
+
+_aero = backdrop.addConfig('aero')
+_aero.addItem("bg_dark", FrostStyle(
+    tint="#202020",
+    energy_tint="#272727",
+    opacity=90,
+    blur=96,
+    frost=0,
+    noise=0,
+    sheen=0,
+    saturation=50,
+    brightness=95,
+))
+_aero.addItem("bg_light", FrostStyle(
+    tint="#f3f3f3",
+    opacity=60,
+    blur=16,
+    frost=64,
+    noise=0,
+    sheen=55,
+    saturation=70,
+    brightness=75,
+    vignette=80
+))
+
+_aero.addItem("sidebar_dark", FrostStyle(
+    tint="#101010",
+    energy_tint="#202020",
+    opacity=60,
+    blur=128,
+    frost=0,
+    noise=0,
+    sheen=0,
+    saturation=70,
+    brightness=55,
+))
+_aero.addItem("sidebar_light", FrostStyle(
+    tint="#f3f3f3",
+    opacity=30,
+    blur=8,
+    frost=32,
+    noise=0,
+    sheen=55,
+    saturation=70,
+    brightness=75,
+    vignette=80
 ))
 
 __all__ = [

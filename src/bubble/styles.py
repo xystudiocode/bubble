@@ -198,7 +198,7 @@ class StyleSheet:
         try:
             return json.loads(json_str)
         except json.JSONDecodeError:
-            raise ValueError(f'无效的JSON格式: {json_str}')
+            raise ValueError(f'Invailid JSON: {json_str}')
     
     def deserialize(
         self, 
@@ -222,7 +222,7 @@ class StyleSheet:
             elif isinstance(json_input, dict):
                 data = json_input
             else:
-                raise ValueError('输入必须是JSON字符串或字典')
+                raise ValueError('Input must be JSON String or dictionory.')
             
             css_rules = []
             
@@ -237,7 +237,7 @@ class StyleSheet:
                 css_rules.append(rule)
             return ''.join(css_rules)            
         except json.JSONDecodeError as e:
-            raise ValueError(f'无效的JSON格式: {e}')
+            raise ValueError(f'Invailid JSON: {e}')
         
     def refresh(self, css_text: str):
         '''
@@ -274,7 +274,7 @@ class StyleSheet:
         value = self._get_value_by_indices(index, data)
         
         if not isinstance(value, str):
-            raise ValueError(f'索引{index}处的值不是字符串')
+            raise ValueError(f'Index {index} is not string.')
         
         new_data = self._update_nested_dict(index, data, value.replace(old_value, new_value))
         if output_json:

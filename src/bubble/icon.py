@@ -215,7 +215,7 @@ class IconImage(QLabel):
         elif image is None:
             pixmap = QPixmap()
         else:
-            raise TypeError("image 必须是 QPixmap / QIcon / 文件路径")
+            raise TypeError("Image must QPixmap / QIcon / File path.")
 
         self._source = pixmap
         self._refresh()

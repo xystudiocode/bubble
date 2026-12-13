@@ -1,0 +1,4 @@
+<layout direction="v">
+    <QSvgWidget init_steps=[{'name': 'load', 'args': [QByteArray(b'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><circle cx="50" cy="50" r="40" fill="blue" /></svg>')]}] />
+    <QPushButton name="myButton" Text="123" signals={'clicked': lambda: print('clicked!')} />
+</layout>

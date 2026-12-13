@@ -8,19 +8,18 @@
 import uiml
 import os
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QWidget, QLayout, QLayoutItem
-from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QLayout
 
 from .i18n import i18nManager
 
 from .widgets import ToggleSwitch, UnitInputLayout, IconInput
 from .cards import Expander, PressableRow, create_expander_row, Card, ContentCard, _add_smart
-from .navigate import NavigationView, TitleBarWindow, apply_glass_theme, BubbleWindow
+from .navigate import NavigationView, BubbleWindow, NavItem
 from .icon import FontIcon
 from .color_manager import ColorModeManager
 from .glasskit.config import backdrop
 
-from typing import Any, Optional
+from typing import Any
 
 __all__ = [
     'register_parser', 'widget_replacer', 'widget_parser', 'layout_parser',
@@ -125,6 +124,12 @@ def _apply_widget_properties(widget, ui_data: dict[str, Any], consumed=()) -> No
             setter(value)
         except (TypeError, ValueError):
             pass
+
+def _load_layout_tree(layout):
+    if isinstance(layout, QLayout):
+        return layout
+    elif isinstance(layout, str): # 路径模式：读取uiml
+        return uiml.UIMLLayout(uiml.compile_ui_file(layout))
 
 def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
     from PySide6.QtCore import QEasingCurve
@@ -388,13 +393,16 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
             if len(ui_content_list) > 1:
                 raise uiml.UIMLException('The component "bubble::MainWindow.content" must have zero or one child component')
 
-            widget = uiml.UIMLLayout(uiml.compile_ui(ui_content_list[0])).show()
-            
-            if ui_content_list[0]['type'] == 'bubble::NavigationView':
-                window.nav = widget
-                window.initNavigationView(move_button=ui_content_list[0].get('move_button', True))
+            # _widget = uiml.UIMLLayout(uiml.compile_ui(ui_content_list[0]))
+            # _widget.find_widget('navigation.debug_hello.myButton').setText('456')
 
-                print(window.title_bar._nav_view)
+            widget = uiml.UIMLLayout(uiml.compile_ui(ui_content_list[0])).show() # 测试用的，发布先关了
+
+            if (ui_content_list[0]['type'] == 'bubble::NavigationView'): # 先判断类型是否是侧边栏，再选择是否合并进 titlebar
+                window.nav = widget
+
+                if (ui_content_list[0].get('titlebarInit', True)):
+                    window.initNavigationView(move_button=ui_content_list[0].get('moveControls', True))
             else:
                 _add_smart(window.body_layout, widget)
 
@@ -403,11 +411,56 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
             'content': window
         }
     elif ui_data['type'] == 'bubble::NavigationView':
-        navigation_view = NavigationView()
-        
+        navigation_view = NavigationView(
+            show_pane = ui_data.get('showPane', True),
+            show_back = ui_data.get('showBack', True),
+            show_settings = ui_data.get('showSettings', True),
+            hide_threshold = ui_data.get('hideThreshold', 700),
+            compact_threshold = ui_data.get('compactThreshold', 1000)
+        )
+
+        out_contents = []
+        navigation_view.setAutoHideBack(ui_data.get('autoHideBackButton', True))
+
+        settings_layout = ui_data.get('settingsLayout', None)
+        out_contents.append({'name': 'settings','content': _load_layout_tree(settings_layout)})
+
+        contents = ui_data.get('content', [])
+
+        for content in contents:
+            if content['type'] == 'NavigateItem':
+                if content.get('name') == 'settings':
+                    raise uiml.UIMLException('NavigateItem name "settings" is used to settings, please use other names.')
+
+                nav_item = navigation_view.addNavItem(
+                    fonticon=uiml.replacer_chain.run(content.get('fonticon', '')),
+                    name=content.get('text', '')
+                )
+
+                current_content = {
+                    'name': content.get('name'),
+                    'widget': nav_item
+                }
+                current_content.update({'content': _load_layout_tree(content.get('layout'))})
+
+                bind_id = content.get('lang_binds')
+                if bind_id is not None:
+                    if default_i18n is not None and isinstance(default_i18n, i18nManager):
+                        default_i18n.bind(nav_item, bind_id, 'setName')
+
+                if ui_data.get('defaultSelection') == content.get('name') and content.get('name') is not None: # 不是None，用来防止未定义组件
+                    navigation_view.setSelectedNavItem(nav_item.index)
+                out_contents.append(current_content)
+            elif content['type'] == 'NavigateFoldItem':
+                # navigation_view.addNavFoldItem(uiml.replacer_chain.run(content.get('fonticon', '')), content.get('text', ''), content.get('layout'))
+                pass
+            else:
+                raise uiml.UIMLException('Type Bubble::NavigationView`s child componment must be "NavigateItem" or "NavigateFoldItem".')
+
         return {
             'name': ui_data.get('name'),
-            'content': navigation_view
+            'widget': navigation_view,
+            'content': out_contents
         }
 
 class BubbleLayout(uiml.UIMLLayout):
@@ -446,12 +499,29 @@ class BubbleLayout(uiml.UIMLLayout):
             return super().extend_layout(list_info) # 未知方向交给 uiml 抛出 UIMLException
         
     def extend_widget(self, widget_info):
+        widget = widget_info.get('widget', None)
+        if isinstance(widget, NavigationView): # 侧边栏处理
+            for content in widget_info['content']:
+                if content['name'] == 'settings': # 设置
+                    widget.setSettingLayout(self._build_layout(content['content']))
+                else:
+                    widget._set_item_layout(content['widget'], self._build_layout(content['content']))
+            return widget, 'widget'
+
         if default_i18n is not None:
             for d in widget_info.get('lang_binds', []):
                 if 'id' not in d:
                     raise uiml.UIMLException('The value "lang_binds" must have key "id".')
                 default_i18n.bind(widget_info['content'], d['id'], d.get('setter'), section=d.get('section')) # 绑定组件
         return super().extend_widget(widget_info)
+
+    def _build_layout(self, layout: QLayout | uiml.UIMLLayout) -> QLayout:
+        if isinstance(layout, QLayout):
+            return layout
+        elif isinstance(layout, uiml.UIMLLayout):
+            return layout.show()
+        else:
+            raise uiml.UIMLException('Layout must uiml::UIMLLayout or QLayout.')
 
 # 注册到 uiml 的解析器/字段列表；reset=True 时需要能移除后重新注册
 _PARSER_ITEMS = (

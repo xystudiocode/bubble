@@ -166,7 +166,7 @@ class _FrostStyleMixin:
         """Override individual material fields (used by ``qproperty-frost*``)."""
         unknown = set(fields) - _FROST_FIELD_NAMES
         if unknown:
-            raise TypeError("未知的 FrostStyle 字段: " + ", ".join(sorted(unknown)))
+            raise TypeError("Unknown FrostStyle:" + ", ".join(sorted(unknown)))
         updates = {name: _coerce_frost_value(name, value) for name, value in fields.items()}
         self.background_style = replace(self.background_style, **updates)
         self.update()
@@ -372,15 +372,14 @@ class _BlurredUnderlay:
         if source is self._source:
             return
         if source is not None and not isinstance(source, QWidget):
-            raise TypeError("blur source 必须是 QWidget")
+            raise TypeError("blur source must be QWidget")
         if (source is not None
                 and not callable(getattr(source, "render_source_image", None))
                 and (source is self._owner or source.isAncestorOf(self._owner))):
-            raise ValueError(
-                "blur source 不能是玻璃面板本身或它的祖先控件："
-                "抓取祖先会把玻璃面板自身也画进背景，请改用背后的兄弟"
-                "控件，或让 source 实现 render_source_image()"
-            )
+                raise ValueError(
+                    "The blur source cannot be the glass panel itself or one of its ancestor controls:"
+                    "Grabbing an ancestor will also draw the glass panel itself into the background, please use a sibling control behind it instead, or have the source implement render_source_image()"
+                )
         self._source = source
         self.invalidate()
 
@@ -428,9 +427,8 @@ class _BlurredUnderlay:
         else:
             if source is owner or source.isAncestorOf(owner):
                 raise ValueError(
-                    "blur source 不能是玻璃面板本身或它的祖先控件："
-                    "抓取祖先会把玻璃面板自身也画进背景，请改用背后的"
-                    "兄弟控件，或让 source 实现 render_source_image()"
+                    "The blur source cannot be the glass panel itself or one of its ancestor controls:"
+                    "Grabbing an ancestor will also draw the glass panel itself into the background, please use a sibling control behind it instead, or have the source implement render_source_image()"
                 )
             image = source.grab().toImage()
         if image is None or image.isNull():
@@ -692,7 +690,7 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         follow ``tint``), so both backgrounds follow the brush.
         """
         if not isinstance(style, FrostStyle):
-            raise TypeError("setBrush 需要 FrostStyle 实例")
+            raise TypeError("setBrush needs FrostStyle instance")
         self.background_style = style
         self.update()
 
@@ -720,13 +718,13 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         """
         unknown = set(kwargs) - set(_CONFIG_FIELDS)
         if unknown:
-            raise TypeError("未知配置项: " + ", ".join(sorted(unknown)))
+            raise TypeError("Unknown config " + ", ".join(sorted(unknown)))
 
         if len(args) == 1 and isinstance(args[0], GlassRuntimeSettings):
             config = args[0].copy()
         else:
             if len(args) > len(_CONFIG_FIELDS):
-                raise TypeError(f"setConfig 最多接受 {len(_CONFIG_FIELDS)} 个位置参数")
+                raise TypeError(f"setConfig accepts up to {len(_CONFIG_FIELDS)} positional arguments")
             config = replace(self.config, **dict(zip(_CONFIG_FIELDS, args)))
         config = replace(config, **kwargs)
         self._apply_config(config)
@@ -1191,7 +1189,7 @@ class GlassPanel(_FrostStyleMixin, QWidget):
     def setBrush(self, style: FrostStyle) -> None:
         """Set the material painted by this panel."""
         if not isinstance(style, FrostStyle):
-            raise TypeError("setBrush 需要 FrostStyle 实例")
+            raise TypeError("setBrush needs FrostStyle instance")
         self.background_style = style
         self.update()
 
@@ -1287,7 +1285,11 @@ class _GlassHostMixin:
 
     # -- events -----------------------------------------------------------
     def keyPressEvent(self, event) -> None:  # noqa: N802
-        if event.key() == Qt.Key.Key_Escape:
+        # 只有作为顶层窗口时才按 ESC 关闭。宿主把它内嵌成子控件时（例如
+        # ``NavigationView`` 被加进 ``TitleBarWindow``），按键会从焦点控件
+        # 冒泡到这里；``close()`` 对子控件只是隐藏，且没有任何恢复入口，
+        # 用户只能重启应用。
+        if event.key() == Qt.Key.Key_Escape and self.isWindow():
             self.close()
             return
         super().keyPressEvent(event)

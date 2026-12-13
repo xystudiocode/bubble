@@ -93,7 +93,7 @@ class LevelManager(QObject):
     def __init__(self, app: Optional[QApplication] = None) -> None:
         app = app or QApplication.instance()
         if app is None:
-            raise RuntimeError("请先创建 QApplication，再使用 LevelManager")
+            raise RuntimeError("Please create QApplication first.")
         super().__init__(app)
         self._app: QApplication = app
         self._levels: "list[int]" = [0]
@@ -116,7 +116,7 @@ class LevelManager(QObject):
         """取得（必要时创建）当前 QApplication 对应的管理器。"""
         app = QApplication.instance()
         if app is None:
-            raise RuntimeError("请先创建 QApplication，再使用 LevelManager")
+            raise RuntimeError("Please create QApplication first.")
         manager = getattr(app, _MANAGER_ATTR, None)
         if manager is None:
             manager = cls(app)

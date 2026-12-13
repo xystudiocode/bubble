@@ -384,7 +384,7 @@ class ToggleSwitch(QAbstractButton):
     def set_state_text(self, state_text: tuple[str, str]) -> None:
         """按 ``(关文本, 开文本)`` 设置状态文字。"""
         if not isinstance(state_text, (tuple, list)) or len(state_text) != 2:
-            raise ValueError("state_text 必须是 (关文本, 开文本) 二元组")
+            raise ValueError("State text must two-value tuple like (off_text, on_text)")
         if self._state_text_is_default:
             # 用户接管文本后不再跟随语言切换。
             manager = i18nManager()
@@ -1198,7 +1198,7 @@ class IconInput(QLineEdit):
         """绑定点击图标 / 回车时执行的操作；``None`` 表示解绑。"""
         if action is not None and not callable(action):
             raise TypeError(
-                f'action must be callable or None, got {type(action).__name__}'
+                f'Action must be callable or None, got {type(action).__name__}'
             )
         self._action = action
         if self._enter_trigger_auto:

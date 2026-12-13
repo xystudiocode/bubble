@@ -791,7 +791,7 @@ class PressableRow(Card):
     @classmethod
     def _normalize_variant(cls, variant) -> str:
         if variant not in cls._CLASSES:
-            raise ValueError(f"未知的 PressableRow 变体：{variant!r}")
+            raise ValueError(f"Unknow PressableRow :{variant!r}")
         return variant
 
     def variant(self) -> str:
@@ -1369,7 +1369,7 @@ class Expander(Card):
         elif isinstance(obj, QWidget):
             self._body_layout.addWidget(obj)
         else:
-            raise TypeError("layouts 的元素必须是 QLayout 或 QWidget")
+            raise TypeError("layout`s elements must be QLayout or QWidget")
         self._items.append(obj)
         self._resize_body()
 

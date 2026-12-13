@@ -7,14 +7,22 @@
             <backdropConfig config="sidebar" theme="light" />
         </defineBackdrop>
         <useBackdrop backdrop="normal" />
-    </bubble::Window.backdrop>
+    </bubble::Window.backdrop> 
     <bubble::Window.titlebar height=48>
         <layout direction="h">
             <bubble::IconInput FixedWidth=600 leftPlaceholder="Search controls or samples..." rightPlaceholder="&#xE721;"  />
         </layout>
     </bubble::Window.titlebar>
     <content>
-        <bubble::NavigationView>
+        <bubble::NavigationView 
+            name='navigation'
+            settingsLayout=load_layout(assets('uis', 'settingPage.uiml')).show()
+            defaultSelection='home' 
+            titlebarInit='false'
+        >
+            <NavigateItem name='home' fonticon='&#xE80F;' lang_binds='navagtion.home' layout=_home_layout() />
+            <NavigateItem name='debug_hello' fonticon='&#xEC7A;' text='hello' layout=assets('uis', 'settingPage.uiml') />
+            <NavigateFoldItem name='debug_fold' fonticon='&#xEC7A;' text='fold' layout=load_layout(assets('uis', 'settingPage.uiml')).show()></NavigateFoldItem>
         </bubble::NavigationView>
     </content>
 </bubble::Window>

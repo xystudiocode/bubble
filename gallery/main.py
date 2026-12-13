@@ -13,6 +13,8 @@ from bubble.glasskit import (
 )
 from bubble.glasskit.config import backdrop
 import bubble
+
+from PySide6.QtSvgWidgets import QSvgWidget
 import uiml
 
 from pathlib import Path
@@ -203,14 +205,14 @@ class GradientImage(QWidget):
         try:
             pct = float(value)
         except (TypeError, ValueError):
-            raise TypeError(f'{name} 必须是数字，收到 {value!r}') from None
+            raise TypeError(f'{name} must be int, got {value!r}') from None
         return max(0.0, min(100.0, pct))
 
     @staticmethod
     def _make_gradient(start, stop, fade_end) -> tuple[QColor, float, float]:
         color = QColor(start)
         if not color.isValid():
-            raise ValueError(f'无效的渐变颜色: {start!r}')
+            raise ValueError(f'Invalid gradient color: {start!r}')
         start_pct = GradientImage._coerce_percent(stop, 'stop')
         end_pct = GradientImage._coerce_percent(fade_end, 'fade_end')
         # 结束点不能早于起始点。
@@ -258,7 +260,7 @@ class GradientImage(QWidget):
             return
         if layout is not None and not isinstance(layout, QLayout):
             raise TypeError(
-                f'layout 必须是 QLayout 或 None，收到 {type(layout).__name__}'
+                f'layout must be a QLayout or None, got {type(layout).__name__}'
             )
 
         old = self._content
@@ -409,10 +411,10 @@ class GradientImage(QWidget):
         if isinstance(image, str):
             pixmap = QPixmap(image)
             if pixmap.isNull():
-                raise ValueError(f'无法加载图片: {image!r}')
+                raise ValueError(f'Cannot load image: {image!r}')
             return pixmap
         raise TypeError(
-            f'image 必须是路径 / QPixmap / QIcon / None，收到 {type(image).__name__}'
+            f'image must be path, QPixmap, QIcon or None, got {type(image).__name__}'
         )
 
     def set_image(self, image) -> None:
@@ -864,7 +866,7 @@ class _HomeBanner(QWidget):
             light_stop=90,
             dark_start='#020b20',
             dark_stop=90,
-            image=assets('HeaderImage.png'),
+            image=assets('PagesData', 'home', 'HeaderImage.png'),
         )
         self._hero.setParent(self)
 
@@ -963,34 +965,42 @@ def _home_layout():
 
     return layout
 
+def reload_githubicon(is_dark):
+    global githubicon
+
+    color = '#ffffff' if is_dark else '#1b1b1b'
+    githubicon = githubicon_raw.format(color=color)
+
 CWD = Path(__file__).parent.resolve()
 
+app = QApplication(sys.argv)
 i18n = i18nManager()
-i18n.select_section = 'en'
+# i18n.select_section = 'en'
 register_parser(i18n)
+
+color_manager = ColorModeManager()
 
 with open(assets('langs.json'), 'r', encoding='utf-8') as f:
     langs = f.read()
 i18n.add_from_json(langs)
 
+with open(assets('githubIcon.svg'), 'r', encoding='utf-8') as f:
+    githubicon_raw = f.read()
 
-def main() -> int:
-    app = QApplication(sys.argv)
-
-    manager = ColorModeManager()
-    window_layout = load_layout(assets('uis/mainWindow.uiml'))
-
-    window = init_window(window_layout, manager)
-
-    nav_view = window.nav
-    home = nav_view.addNavItem('\uE80F', 'Home', _home_layout())
-    home_id = home.index
-    i18n.bind(home, 'navagtion.home', 'setName')
-    nav_view.setSelectedNavItem(home_id)
-
-    window.show()
-    return app.exec()
-
+reload_githubicon(color_manager.is_dark())
+color_manager.theme_changed.connect(reload_githubicon)
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    window_layout = load_layout(assets('uis/mainWindow.uiml'))
+    
+    window = init_window(window_layout, color_manager)
+
+    # nav_view = window.nav
+    # home = nav_view.addNavItem('\uE80F', 'Home', _home_layout())
+    # home_id = home.index
+    # i18n.bind(home, 'navagtion.home', 'setName')
+    # nav_view.setSelectedNavItem(home_id)
+
+    window.show()
+
+    raise SystemExit(app.exec())

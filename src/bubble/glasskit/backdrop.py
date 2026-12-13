@@ -61,18 +61,18 @@ def split_variant(item_name: str) -> tuple[str, str] | None:
 
 def _check_name(value, what: str) -> str:
     if not isinstance(value, str):
-        raise TypeError(f"{what} 名字必须是 str，收到 {type(value).__name__}")
+        raise TypeError(f"Name {what} must str, got {type(value).__name__}/")
     name = value.strip()
     if not name:
-        raise ValueError(f"{what} 名字不能为空")
+        raise ValueError(f"Name is None.")
     return name
 
 
 def _check_style(config_name: str, item_name: str, value) -> FrostStyle:
     if not isinstance(value, FrostStyle):
         raise TypeError(
-            f"配置 {config_name!r} 的 item {item_name!r} 必须是 FrostStyle，"
-            f"收到 {type(value).__name__}")
+            f"Config item {config_name!r}/{item_name!r} must be FrostStyle，"
+            f"Got {type(value).__name__}")
     return value
 
 
@@ -138,7 +138,7 @@ class BackdropConfig:
                     return style
         available = ", ".join(self._items) or "（空）"
         raise KeyError(
-            f"配置 {self._name!r} 没有 item {item_name!r}（当前有: {available}）")
+ f"Configuration {self._name!r} has no item {item_name!r} (currently available: {available})")
 
     def addItem(self, item_name: str, value: FrostStyle) -> FrostStyle:
         """Register a new item.  Raises ``ValueError`` if the name exists."""
@@ -146,7 +146,7 @@ class BackdropConfig:
         style = _check_style(self._name, name, value)
         if name in self._items:
             raise ValueError(
-                f"配置 {self._name!r} 已有 item {name!r}；覆盖请用 setItem()")
+    f"Configuration {self._name!r} already has item {name!r}; use setItem() to overwrite")
         self._items[name] = style
         self._owner._notify("item")
         return style
@@ -163,7 +163,7 @@ class BackdropConfig:
         """Delete an item.  Raises ``KeyError`` when it does not exist."""
         name = _check_name(item_name, "item")
         if name not in self._items:
-            raise KeyError(f"配置 {self._name!r} 没有 item {name!r}")
+            raise KeyError(f"Configuration {self._name!r} has no item {name!r}")
         del self._items[name]
         self._owner._notify("item")
 
@@ -244,13 +244,13 @@ class Backdrop:
             return self._configs[key]
         except KeyError:
             available = ", ".join(self._configs) or "（空）"
-            raise KeyError(f"未知玻璃配置 {key!r}（可用: {available}）") from None
+            raise KeyError(f"Unknown glass configuration {key!r} (available: {available})") from None
 
     def addConfig(self, name: str) -> BackdropConfig:
         """Create an empty configuration.  Duplicate names raise ``ValueError``."""
-        key = _check_name(name, "配置")
+        key = _check_name(name, "Config")
         if key in self._configs:
-            raise ValueError(f"玻璃配置 {key!r} 已存在")
+            raise ValueError(f"Glass configuration {key!r} already exists")
         config = BackdropConfig(self, key)
         self._configs[key] = config
         self._notify("registry")
@@ -264,9 +264,9 @@ class Backdrop:
         fallback chain still points at the real ``normal`` configuration.
         """
         source = self._resolve(old_name)
-        key = _check_name(new_name, "配置")
+        key = _check_name(new_name, "Config")
         if key in self._configs:
-            raise ValueError(f"玻璃配置 {key!r} 已存在")
+            raise ValueError(f"Glass configuration {key!r} already exists")
         config = source.copy(key)
         self._configs[key] = config
         self._notify("registry")
@@ -327,8 +327,8 @@ class Backdrop:
         except KeyError:
             available = ", ".join(self._configs) or "（空）"
             raise AttributeError(
-                f"{type(self).__name__} 没有玻璃配置 {name!r}"
-                f"（可用: {available}）") from None
+                f"{type(self).__name__} has no glass config {name!r}"
+                f" (available: {available})") from None
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         default = None if self._default is None else self._default.name
@@ -359,7 +359,7 @@ class Backdrop:
     def _resolve(self, value) -> BackdropConfig:
         if isinstance(value, BackdropConfig):
             if value.owner is not self:
-                raise ValueError("该玻璃配置属于另一个 Backdrop，不能在这里使用")
+                raise ValueError('This glass configuration belongs to another Backdrop and cannot be used here')
             return value
         return self.getConfig(value)
 

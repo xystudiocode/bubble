@@ -135,12 +135,12 @@ class _RegistryNotifyThread(QThread):
                 ctypes.byref(hkey),
             )
             if result != 0:
-                raise OSError(result, "RegOpenKeyExW 失败")
+                raise OSError(result, "RegOpenKeyExW Failed.")
 
             event = kernel32.CreateEventW(None, False, False, None)
             if not event:
                 advapi32.RegCloseKey(hkey)
-                raise OSError(ctypes.get_last_error(), "CreateEventW 失败")
+                raise OSError(ctypes.get_last_error(), "CreateEventW Failed.")
 
             self._event = int(event)
             try:
@@ -153,7 +153,7 @@ class _RegistryNotifyThread(QThread):
                         True,
                     )
                     if result != 0:
-                        raise OSError(result, "RegNotifyChangeKeyValue 失败")
+                        raise OSError(result, "RegNotifyChangeKeyValue Failed.")
                     self._armed = True
                     self._ready.set()
 
@@ -166,7 +166,7 @@ class _RegistryNotifyThread(QThread):
                             self.notification.emit()
                             break
                         if wait != _WAIT_TIMEOUT:
-                            raise OSError(wait, "WaitForSingleObject 失败")
+                            raise OSError(wait, "WaitForSingleObject Failed.")
             finally:
                 self._armed = False
                 self._ready.set()

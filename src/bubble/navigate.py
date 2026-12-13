@@ -3985,6 +3985,7 @@ class NavigationView(GlassWindowBase):
         self._build_top_item(item)
         self._set_item_layout(item, layout)
         self._refresh_indices()
+
         return item
 
     def addNavFoldItem(self, fonticon: str, name: str, layout=None) -> NavFoldItem:
@@ -5238,6 +5239,33 @@ class NavigationView(GlassWindowBase):
                 self._apply_pane_state(manual=True, animate=True, force=True)
                 return True
         return False
+
+    def keyPressEvent(self, event) -> None:
+        """内嵌使用时 ESC 不能把导航视图自己关掉。
+
+        焦点在侧边栏 / 内容页子控件上时，未处理的按键会冒泡到这里。基类
+        ``_GlassHostMixin`` 把 ESC 当作“关闭窗口”，但对子控件来说
+        ``close()`` 只是把整个 ``NavigationView`` 隐藏：标题栏里的汉堡
+        按钮仍然指向这个隐藏实例，用户只能重启应用才能恢复。所以只有
+        作为顶层窗口独立运行时才保留 ESC 关闭的行为，内嵌时只收起浮层。
+        """
+        if event.key() == Qt.Key_Escape:
+            if self._submenu is not None:
+                self._close_submenu(animate=True)
+                event.accept()
+                return
+            if (self._pane_flyout_open and self._presentation_flyout and
+                    self._effective_state is PaneStateEnum.Expanded):
+                self._pane_flyout_open = False
+                self._apply_pane_state(manual=True, animate=True, force=True)
+                event.accept()
+                return
+            if self.isWindow():
+                self.close()
+                return
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _install_app_filter(self) -> None:
         app = QApplication.instance()

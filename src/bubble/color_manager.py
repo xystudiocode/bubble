@@ -73,12 +73,12 @@ def change_color_light(color: str | QColor, lighter: float) -> QColor:
     """
     source = QColor(color)
     if not source.isValid():
-        raise ValueError(f'无效的颜色: {color!r}')
+        raise ValueError(f'Invalid color: {color!r}')
 
     try:
         amount = float(lighter)
     except (TypeError, ValueError):
-        raise TypeError('lighter 必须是 -1 到 1 之间的数字') from None
+        raise TypeError('lighter must be a number between -1 and 1') from None
 
     amount = max(-1.0, min(1.0, amount))
     if amount >= 0:
@@ -114,7 +114,7 @@ def _normalize_accent(color: str | QColor) -> str:
 
     value = QColor(text)
     if not value.isValid():
-        raise ValueError(f'无效的主题色: {color!r}')
+        raise ValueError(f'Invalid theme color: {color!r}')
     return _as_hex(value)
 
 
@@ -207,7 +207,7 @@ class ColorModeManager(QObject):
     def __new__(cls, *args, **kwargs):
         app = QApplication.instance()
         if app is None:
-            raise RuntimeError('请先创建 QApplication，再使用 ColorModeManager')
+            raise RuntimeError("Please create QApplication first.")
 
         manager = getattr(app, _MANAGER_ATTR, None)
         if manager is None:
@@ -227,7 +227,7 @@ class ColorModeManager(QObject):
 
         app = app or QApplication.instance()
         if app is None:
-            raise RuntimeError('请先创建 QApplication，再使用 ColorModeManager')
+            raise RuntimeError("Please create QApplication first.")
 
         base = _normalize_accent(accent_color or DEFAULT_ACCENT)
 
