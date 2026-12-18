@@ -175,6 +175,9 @@ def test_image_fade_can_be_overridden_and_reset(hero):
 
 
 def test_removing_the_image_hides_the_layer_but_keeps_the_gradient(gallery, app):
+    # 这个用例用亮色渐变（#336699）验证“只剩渐变”；系统深色时要显式切回亮色。
+    old_dark = gallery.color_manager.is_dark()
+    gallery.color_manager.set_dark(False)
     hero = gallery.GradientImage(
         image=_pixmap(), light_start='#336699', light_stop=100
     )
@@ -195,6 +198,7 @@ def test_removing_the_image_hides_the_layer_but_keeps_the_gradient(gallery, app)
         assert color.red() < 90
     finally:
         hero.close()
+        gallery.color_manager.set_dark(old_dark)
 
 
 def test_gallery_hero_uses_the_full_bleed_image(gallery, app):

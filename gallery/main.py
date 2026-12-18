@@ -18,6 +18,7 @@ from PySide6.QtSvgWidgets import QSvgWidget
 import uiml
 
 from pathlib import Path
+from dataclasses import dataclass, fields
 import os
 
 backdrop_config = backdrop.normalConfig
@@ -593,25 +594,350 @@ class GradientImage(QWidget):
         painter.fillRect(canvas.rect(), QBrush(gradient))
 
 
-class LinkCard(GlassPanel):
-    """230×170 的玻璃链接卡片：图标 + 标题 + 内容，可选外部链接角标。
+@dataclass(frozen=True)
+class GalleryCardTheme:
+    """``GalleryCard`` 的主题自定义：亮 / 暗两种模式下三态的背景和边框。
 
-    外观：应用玻璃（只透出窗口里的内容）+ 圆角；圆角与材质参数由
-    ``backdrop.normalConfig`` 的 ``card_dark`` / ``card_light`` item 决定
-    （``card_light`` 的 ``blur`` 会把卡片背后的 Hero 内容模糊掉）。
-    悬浮 / 按下态先用按钮（``noBg``）的默认色，之后可调 ``*_LIGHT`` /
-    ``*_DARK`` 常量。
+    共 12 项，key 的格式是 ``mode_part_status``：
+
+    - ``mode``：``light`` / ``dark``（亮 / 暗主题）；
+    - ``part``：``bg``（背景）/ ``border``（边框）；
+    - ``status``：``default``（默认）/ ``hover``（悬浮）/ ``pressed``（按下）。
+
+    例如 ``light_border_pressed`` 是亮色主题下按下态的边框。字段为
+    ``None`` 表示用该模式的默认值；可以是 ``QColor`` 或任何
+    ``QColor(...)`` 能解析的颜色值。``set_theme`` 按当前亮 / 暗模式
+    自动取对应字段，切换亮 / 暗时随之刷新。
+
+    ``status`` 为 ``hover`` / ``pressed`` 的背景和边框是叠在默认外观
+    （纯色底或玻璃）上的状态层：带 alpha 就是叠加蒙层，不透明则整体覆盖。
+    """
+
+    light_bg_default: object = None
+    light_border_default: object = None
+    light_bg_hover: object = None
+    light_border_hover: object = None
+    light_bg_pressed: object = None
+    light_border_pressed: object = None
+    dark_bg_default: object = None
+    dark_border_default: object = None
+    dark_bg_hover: object = None
+    dark_border_hover: object = None
+    dark_bg_pressed: object = None
+    dark_border_pressed: object = None
+
+
+#: 没有自定义主题时 GalleryCard 的默认主题（12 项，key = mode_part_status）。
+_GALLERY_CARD_THEME = GalleryCardTheme(
+    light_bg_default='#f5f5f5',
+    light_border_default=QColor(0, 0, 0, 20),
+    light_bg_hover=QColor(0, 0, 0, 16),
+    light_border_hover=QColor(0, 0, 0, 48),
+    light_bg_pressed=QColor(0, 0, 0, 32),
+    light_border_pressed=QColor(0, 0, 0, 72),
+    dark_bg_default='#2e2e2e',
+    dark_border_default=QColor(255, 255, 255, 20),
+    dark_bg_hover=QColor(255, 255, 255, 20),
+    dark_border_hover=QColor(255, 255, 255, 44),
+    dark_bg_pressed=QColor(255, 255, 255, 36),
+    dark_border_pressed=QColor(255, 255, 255, 64),
+)
+
+
+def _css_color(color: QColor) -> str:
+    """``QColor`` → Qt 样式表可用的 ``rgba(...)``（保留 alpha）。"""
+    return (f'rgba({color.red()}, {color.green()}, {color.blue()}, '
+            f'{color.alpha()})')
+
+
+class GalleryCard(GlassPanel):
+    """Gallery 的通用卡片：挂载任意 layout，默认没有玻璃效果。
+
+    默认外观是一张带圆角和柔和外阴影的纯色卡片。主题用 ``theme``
+    （:class:`GalleryCardTheme` 或同名字段的 dict）按卡片自定义，key 的
+    格式是 ``mode_part_status``（如 ``light_border_pressed``）：亮 / 暗 ×
+    bg / border × default / hover / pressed 共 12 项；没指定的字段跟随
+    当前模式的默认主题，切换亮 / 暗时自动取对应模式的字段。
+
+    想给卡片加玻璃时调用 :meth:`addGlassBrush`：之后绘制交给
+    :class:`GlassPanel` 的玻璃材质（``blur`` / ``brightness`` /
+    ``saturation`` 需要 ``blur_source`` 才有可采样的背景）。
+
+    外阴影用 ``QGraphicsDropShadowEffect``：水平偏移 0、向下 4px、模糊 8px、
+    极淡的黑色。效果会画到卡片矩形之外，父布局需预留 ``SHADOW_MARGIN`` 的
+    透明空间（``_HomeBanner`` 已经留好）。
+
+    是否可点击由 ``clickable`` 控制，默认 ``False``（不可点击）：不响应
+    悬浮 / 按下，也始终显示默认外观。传 ``clickable=True`` 或调用
+    :meth:`set_clickable` 打开后才会进入 hover / pressed 状态。
+    """
+
+    #: 无玻璃时的圆角半径。
+    RADIUS = 8
+
+    #: 外阴影：水平 0 / 向下 4px / 模糊 8px / 极淡的黑色。
+    SHADOW_BLUR = 8
+    SHADOW_OFFSET_Y = 4
+    SHADOW_COLOR = QColor(0, 0, 0, 24)
+    #: 父布局至少要给外阴影预留的透明空间（模糊 8 + 向下偏移 4）。
+    SHADOW_MARGIN = SHADOW_BLUR + SHADOW_OFFSET_Y
+
+    #: 未显式指定材质时，``addGlassBrush()`` 使用的 backdrop item。
+    default_item = 'card'
+
+    #: 主题合法 key：``mode_part_status`` 共 12 个。
+    _THEME_KEYS = frozenset(field.name for field in fields(GalleryCardTheme))
+
+    def __init__(self, layout=None, parent=None, *, theme=None,
+                 clickable: bool = False):
+        if layout is None:
+            layout = QVBoxLayout()
+        super().__init__(layout, parent)
+        self.setObjectName('GalleryCard')
+        self.setLayout(layout)
+        self._glass_enabled = False
+        self._custom_theme = self._coerce_theme(theme)
+        self._clickable = bool(clickable)
+        self._hovered = False
+        self._pressed = False
+        if self._clickable:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+
+        # 外阴影（QGraphicsDropShadowEffect 会渲染到控件矩形之外）。
+        self._shadow = QGraphicsDropShadowEffect(self)
+        self._shadow.setBlurRadius(self.SHADOW_BLUR)
+        self._shadow.setOffset(0, self.SHADOW_OFFSET_Y)
+        self._shadow.setColor(self.SHADOW_COLOR)
+        self.setGraphicsEffect(self._shadow)
+
+        ColorModeManager().theme_changed.connect(self._on_theme_changed)
+
+    # ------------------------------------------------------------------ 主题
+    @staticmethod
+    def _coerce_theme(theme) -> GalleryCardTheme:
+        if theme is None:
+            return GalleryCardTheme()
+        if isinstance(theme, GalleryCardTheme):
+            return theme
+        try:
+            return GalleryCardTheme(**dict(theme))
+        except (TypeError, ValueError) as exc:
+            raise TypeError(
+                'theme must be GalleryCardTheme, a mapping of its '
+                'mode_part_status fields or None'
+            ) from exc
+
+    def theme(self) -> GalleryCardTheme:
+        """当前自定义主题（没设置的字段为 ``None``）。"""
+        return self._custom_theme
+
+    def set_theme(self, theme=None) -> None:
+        """自定义主题；传 ``None`` 恢复跟随亮 / 暗主题的默认值。
+
+        ``theme`` 的 key 是 ``mode_part_status``（如
+        ``light_border_pressed``）；当前用哪组字段由 ``ColorModeManager``
+        的亮 / 暗模式自动决定，切换模式时自动重绘。
+        """
+        self._custom_theme = self._coerce_theme(theme)
+        self._apply_theme()
+        self.update()
+
+    def _is_dark(self) -> bool:
+        return bool(ColorModeManager().is_dark())
+
+    def color(self, key: str) -> QColor:
+        """取某个主题 key 的生效颜色，如 ``light_border_pressed``。
+
+        key 的格式是 ``mode_part_status``；自定义值优先，否则用该模式的
+        默认主题值。未知 key 抛 ``KeyError``。
+        """
+        if key not in self._THEME_KEYS:
+            raise KeyError(
+                f'unknown GalleryCard theme key {key!r}; expected '
+                'mode_part_status, e.g. light_border_pressed'
+            )
+        value = getattr(self._custom_theme, key)
+        if value is None:
+            value = getattr(_GALLERY_CARD_THEME, key)
+        return QColor(value)
+
+    def _current_color(self, part: str, state: str) -> QColor:
+        """按当前亮 / 暗模式取 ``<mode>_<part>_<state>`` 的生效颜色。"""
+        mode = 'dark' if self._is_dark() else 'light'
+        return self.color(f'{mode}_{part}_{state}')
+
+    def _apply_theme(self) -> None:
+        """主题（或亮 / 暗）变化后的钩子（``LinkCard`` 在这里刷新文字颜色）。"""
+
+    # ------------------------------------------------------------------ 可点击开关
+    def is_clickable(self) -> bool:
+        """当前是否可点击（默认 ``False``：不响应悬浮 / 按下）。"""
+        return self._clickable
+
+    def set_clickable(self, clickable: bool) -> None:
+        """打开 / 关闭可点击。
+
+        关闭时立刻清掉悬浮 / 按下状态（不残留 hover / pressed 外观），
+        并换回箭头光标；打开后恢复手型光标，下一次鼠标事件即可进入
+        悬浮 / 按下状态。
+        """
+        clickable = bool(clickable)
+        if clickable == self._clickable:
+            return
+        self._clickable = clickable
+        if not clickable:
+            self._hovered = False
+            self._pressed = False
+        self.setCursor(
+            Qt.CursorShape.PointingHandCursor if clickable
+            else Qt.CursorShape.ArrowCursor
+        )
+        self.update()
+
+    # ------------------------------------------------------------------ 玻璃
+    def glass_enabled(self) -> bool:
+        """是否已经调用过 :meth:`addGlassBrush`。"""
+        return self._glass_enabled
+
+    def addGlassBrush(self, style=None, blur_source=None):
+        """给卡片叠上玻璃效果（默认不加）。
+
+        Args:
+            style: ``None`` = 使用当前 backdrop 配置的 ``card`` item（随亮 / 暗
+                主题）；字符串 = backdrop item 名；``FrostStyle`` = 显式材质。
+            blur_source: 可选，背后内容的渲染源，等价于 ``setBlurSource()``。
+        """
+        if style is None:
+            self.background_style = None  # 动态解析当前 default_item
+        elif isinstance(style, str):
+            self.default_item = style
+            self.background_style = None
+        elif isinstance(style, FrostStyle):
+            self.background_style = style
+        else:
+            raise TypeError('style must be None, an item name or FrostStyle')
+        self._glass_enabled = True
+        if blur_source is not None:
+            self.setBlurSource(blur_source)
+        self.update()
+        return self
+
+    # ------------------------------------------------------------------ 绘制
+    def corner_radius(self) -> float:
+        """当前圆角：玻璃用材质的 ``radius``，否则用 :attr:`RADIUS`。"""
+        if self._glass_enabled:
+            return float(self.background_style.radius)
+        return float(self.RADIUS)
+
+    def _state(self) -> str:
+        """当前交互态：``'pressed'`` / ``'hover'`` / ``'default'``。
+
+        不可点击时恒为 ``'default'``。
+        """
+        if not self._clickable:
+            return 'default'
+        if self._pressed:
+            return 'pressed'
+        if self._hovered:
+            return 'hover'
+        return 'default'
+
+    def _paint_state_layer(self, painter: QPainter, path, state: str) -> None:
+        """在已有外观上叠状态层：``<mode>_bg_<state>`` 填色 + 边框描边。"""
+        bg = self._current_color('bg', state)
+        if bg.alpha() > 0:
+            painter.fillPath(path, bg)
+        border = self._current_color('border', state)
+        if border.alpha() > 0:
+            painter.setPen(QPen(border, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+
+    def paintEvent(self, event) -> None:
+        state = self._state()
+        if self._glass_enabled:
+            super().paintEvent(event)
+            if state != 'default':
+                painter = QPainter(self)
+                painter.setRenderHint(QPainter.Antialiasing, True)
+                rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+                path = rounded_path(rect, self.corner_radius())
+                self._paint_state_layer(painter, path, state)
+                painter.end()
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = rounded_path(rect, self.RADIUS)
+        # 默认背景先画；悬浮 / 按下时再叠状态层（不透明即整体覆盖）。
+        painter.fillPath(path, self._current_color('bg', 'default'))
+        if state == 'default':
+            border = self._current_color('border', 'default')
+            if border.alpha() > 0:
+                painter.setPen(QPen(border, 1.0))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(path)
+        else:
+            self._paint_state_layer(painter, path, state)
+        painter.end()
+
+    def _on_theme_changed(self, _dark: bool) -> None:
+        self.invalidateBlur()
+        self._apply_theme()
+        self.update()
+
+    # ------------------------------------------------------------------ 交互状态
+    def enterEvent(self, event: QEnterEvent) -> None:
+        if self._clickable:
+            self._hovered = True
+            self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        if self._hovered or self._pressed:
+            self._hovered = False
+            self._pressed = False
+            self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if self._clickable and event.button() == Qt.LeftButton:
+            self._pressed = True
+            self.update()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.LeftButton and self._pressed:
+            self._pressed = False
+            self.update()
+        super().mouseReleaseEvent(event)
+
+
+class LinkCard(GalleryCard):
+    """230×170 的链接卡片：把它排好的 layout 应用到 :class:`GalleryCard`。
+
+    LinkCard 只负责排版（图标 + 标题 + 内容 + 可选外部链接角标）：建好一个
+    ``QVBoxLayout`` 后交给 GalleryCard 挂载；外阴影、圆角、主题、玻璃材质
+    全部由 GalleryCard 提供，并默认调用 ``addGlassBrush()`` 用上 ``card``
+    玻璃（``card_light`` / ``card_dark`` 的 ``blur`` 会把卡片背后的内容模糊掉，
+    模糊源由所在容器 ``setBlurSource()`` 指定）。
 
     参数：
         icon_path: 图标（文件路径 / ``QPixmap`` / ``QIcon``），36×36，
             距左、上各 ``ICON_MARGIN``；``None`` 表示不放图标。
         title: 标题，14px 加粗。
-        content: 内容，12px 常规，浅色 ``#5f5f5f`` / 深色 ``#cccccc``。
+        content: 内容，12px 常规（浅色 ``#5f5f5f`` / 深色 ``#cccccc``）。
         external: 是否外部链接；``True`` 时右下角出现 ``\\uE8A7`` 角标
             （距右、下各 12px），并在文本右侧真实占一列宽度。
+        parent: 父控件。
+        theme: 可选，自定义 GalleryCard 主题（:class:`GalleryCardTheme`）。
 
     文本块贴底排布：左 ``TEXT_LEFT``、下 ``TEXT_BOTTOM``，标题在上、内容
     在其下 ``TITLE_CONTENT_GAP``。松开鼠标左键（且仍在卡片内）发出
+    ``clicked``。LinkCard 默认把 GalleryCard 的 ``clickable`` 打开；
+    用 ``set_clickable(False)`` 关掉后不再进入悬浮 / 按下态，也不发
     ``clicked``。
     """
 
@@ -619,9 +945,6 @@ class LinkCard(GlassPanel):
 
     WIDTH = 230
     HEIGHT = 170
-
-    #: ``backdrop.normalConfig`` 中本卡片使用的材质 item（自动解析亮 / 暗）。
-    default_item = 'card'
 
     #: 图标尺寸与距右、上的距离。
     ICON_SIZE = 36
@@ -642,15 +965,9 @@ class LinkCard(GlassPanel):
     EXTERNAL_MARGIN = 12
     EXTERNAL_COLUMN = 16
 
-    #: 内容 / 角标的浅色与深色配色。
+    #: 内容 / 角标的浅色与深色配色（不属于 GalleryCardTheme 的 12 项）。
     CONTENT_LIGHT = '#5f5f5f'
     CONTENT_DARK = '#cccccc'
-
-    #: 悬浮 / 按下蒙层：先沿用按钮（noBg）的默认值，之后可调。
-    HOVER_LIGHT = QColor(0, 0, 0, 16)
-    HOVER_DARK = QColor(255, 255, 255, 20)
-    PRESSED_LIGHT = QColor(0, 0, 0, 32)
-    PRESSED_DARK = QColor(255, 255, 255, 36)
 
     def __init__(
         self,
@@ -659,21 +976,18 @@ class LinkCard(GlassPanel):
         content: str = '',
         external: bool = False,
         parent: QWidget | None = None,
+        *,
+        theme=None,
     ) -> None:
         self._layout = QVBoxLayout()
-        super().__init__(self._layout, parent)
-        self.setLayout(self._layout)
+        super().__init__(self._layout, parent, theme=theme, clickable=True)
         self.setObjectName('LinkCard')
         self.setFixedSize(self.WIDTH, self.HEIGHT)
-        self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover, True)
-        self.setAutoFillBackground(False)
         self.setAttribute(Qt.WA_StyledBackground, False)
         self.setAttribute(Qt.WA_OpaquePaintEvent, False)
 
         self._external = bool(external)
-        self._hovered = False
-        self._pressed = False
 
         # 图标：贴左边、上边各 ICON_MARGIN。
         self._icon = None
@@ -728,9 +1042,10 @@ class LinkCard(GlassPanel):
                 self.HEIGHT - self.EXTERNAL_MARGIN - size,
             )
 
-        manager = ColorModeManager()
-        self._sync_theme()
-        manager.theme_changed.connect(self._on_theme_changed)
+        # LinkCard 默认加回 Gallery 的 card 玻璃；外阴影 / 圆角 / 主题仍由
+        # GalleryCard 提供。
+        self.addGlassBrush()
+        self._apply_theme()
 
     # ------------------------------------------------------------------ API
     def title(self) -> str:
@@ -760,74 +1075,28 @@ class LinkCard(GlassPanel):
         """卡片当前使用的玻璃材质（``card`` item，跟随亮 / 暗模式）。"""
         return self.background_style
 
-    # -------------------------------------------------------------- 配色 / 绘制
-    def _is_dark(self) -> bool:
-        base = self.palette().color(QPalette.Base)
-        return base.lightness() < 128
-
-    def _content_color(self) -> QColor:
-        return QColor(self.CONTENT_DARK if self._is_dark() else self.CONTENT_LIGHT)
-
-    def _veil_color(self) -> QColor | None:
-        """悬浮 / 按下蒙层颜色；普通状态返回 ``None``。"""
-        dark = self._is_dark()
-        if self._pressed:
-            return QColor(self.PRESSED_DARK if dark else self.PRESSED_LIGHT)
-        if self._hovered:
-            return QColor(self.HOVER_DARK if dark else self.HOVER_LIGHT)
-        return None
-
-    def _on_theme_changed(self, _dark: bool) -> None:
-        self._sync_theme()
-
-    def _sync_theme(self) -> None:
-        color = self._content_color().name()
-        self._content.setStyleSheet(f'color: {color};')
-        if self._external_icon is not None:
-            self._external_icon.set_icon_color(color)
-        # 主题切换会同时改变 Hero 与卡片材质：丢掉旧背景的模糊缓存。
-        self.invalidateBlur()
-
-    def paintEvent(self, event: QPaintEvent) -> None:
-        # 玻璃 + （可选）背后内容的模糊底：全部由 GlassPanel 负责。
-        super().paintEvent(event)
-
-        veil = self._veil_color()
-        if veil is None:
+    # -------------------------------------------------------------- 绘制 / 交互
+    def _apply_theme(self) -> None:
+        """亮 / 暗变化时同步文字与角标颜色（卡片主题只含背景和边框）。"""
+        if not hasattr(self, '_content'):
             return
-        style = self.background_style
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setClipPath(rounded_path(rect, style.radius))
-        painter.fillRect(rect, veil)
-        painter.end()
-
-    # -------------------------------------------------------------- 交互
-    def enterEvent(self, event: QEnterEvent) -> None:
-        self._hovered = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event: QEvent) -> None:
-        self._hovered = False
-        self._pressed = False
-        self.update()
-        super().leaveEvent(event)
+        secondary = QColor(self.CONTENT_DARK if self._is_dark()
+                           else self.CONTENT_LIGHT)
+        self._content.setStyleSheet(f'color: {_css_color(secondary)};')
+        if self._external_icon is not None:
+            self._external_icon.set_icon_color(secondary)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.LeftButton:
-            self._pressed = True
-            self.update()
+        if self._clickable and event.button() == Qt.LeftButton:
+            super().mousePressEvent(event)  # GalleryCard 记录 pressed 状态
             event.accept()
             return
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.LeftButton:
+        if self._clickable and event.button() == Qt.LeftButton:
             was_pressed = self._pressed
-            self._pressed = False
-            self.update()
+            super().mouseReleaseEvent(event)  # GalleryCard 清掉 pressed 状态
             inside = self.rect().contains(event.position().toPoint())
             if was_pressed and inside:
                 self.clicked.emit()
@@ -852,12 +1121,18 @@ class _HomeBanner(QWidget):
     Hero 按自己的 ``fade_end`` 衰减成透明（当前用默认值 100%，即渐变一路
     衰减到控件底部）；卡片自身 ``CARD_ANCHOR``（80%）高度线正对这条
     结束线：卡片上面 80% 压在有颜色的 Hero 上，下面 20% 探出 Hero、落在
-    内容页的玻璃上，同一张玻璃卡片里能看到两个图层的分界。
+    内容页的玻璃上。
+
+    卡片的 ``blur_source`` 是 banner 自己（:meth:`render_source_image`）：
+    模糊源由「Hero + Hero 下方的内容页玻璃」合成，铺满卡片全高；只拿 Hero
+    当源的话，切片会被裁在 Hero 底边，卡片底部 34px 就没有模糊底。
     """
 
     def __init__(self, cards, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._cards = list(cards)
+        self._source_cache_key: tuple | None = None
+        self._source_cache = QImage()
 
         # 渐变结束点用 GradientImage 自己的 fade_end（默认 100%）。
         self._hero = GradientImage(
@@ -872,21 +1147,25 @@ class _HomeBanner(QWidget):
 
         self._row = QWidget(self)
         row = QHBoxLayout(self._row)
-        row.setContentsMargins(CARD_ROW_LEFT, 0, 0, 0)
+        # 外阴影会画到卡片矩形之外：四周（尤其下方 4px 偏移 + 8px 模糊）要
+        # 在布局里预留空间，否则阴影会被行 / banner 的边界裁掉。
+        shadow = GalleryCard.SHADOW_MARGIN
+        row.setContentsMargins(CARD_ROW_LEFT + shadow, shadow, shadow, shadow)
         row.setSpacing(CARD_SPACING)
         for card in self._cards:
             row.addWidget(card)
         row.addStretch(1)
         self._row.raise_()
 
-        # 卡片的“应用玻璃”：背后 Hero 的渲染结果交给 glasskit 模糊。
+        # 卡片的“应用玻璃”：banner 自己作为模糊源（Hero + 下方页面玻璃）。
         for card in self._cards:
             set_blur_source = getattr(card, 'setBlurSource', None)
             if callable(set_blur_source):
-                set_blur_source(self._hero)
+                set_blur_source(self)
 
         self.setFixedHeight(
-            max(GradientImage.HEIGHT, self.card_top_y() + LinkCard.HEIGHT)
+            max(GradientImage.HEIGHT,
+                self.card_top_y() + LinkCard.HEIGHT + shadow)
         )
 
     def fade_end_y(self) -> int:
@@ -904,11 +1183,70 @@ class _HomeBanner(QWidget):
     def hero(self) -> GradientImage:
         return self._hero
 
+    def _page_glass(self):
+        """向上找内容页的玻璃卡片（HighLightPanel）；没有则返回 None。"""
+        widget = self.parentWidget()
+        while widget is not None:
+            if isinstance(widget, HighLightPanel):
+                return widget
+            widget = widget.parentWidget()
+        return None
+
+    def _source_token(self):
+        origin = self.mapToGlobal(QPoint(0, 0))
+        return (self._hero.source_revision(), origin.x(), origin.y())
+
+    def source_revision(self) -> int:
+        """模糊源版本号（给 ``GlassPanel`` 的模糊缓存用）。"""
+        return hash(self._source_token())
+
+    def render_source_image(self) -> QImage:
+        """卡片模糊源：Hero + Hero 下方的内容页玻璃，合成图铺满 banner。
+
+        Hero 只到 y=340，卡片底边在 y=374。原先直接拿 Hero 的 grab 当模糊
+        源，采样被裁在 Hero 矩形内，卡片底部 34px 没有模糊底。这里先让内容页
+        的 HighLightPanel 把自己绘制的玻璃背景画出来（不带子控件），再把
+        Hero 带真实 alpha 的渲染叠上去，得到覆盖卡片全高的模糊源。
+        """
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        key = (self.width(), self.height(), dpr, self._source_token())
+        if self._source_cache_key == key and not self._source_cache.isNull():
+            return self._source_cache
+
+        image = QImage(max(1, round(self.width() * dpr)),
+                       max(1, round(self.height() * dpr)),
+                       QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(dpr)
+        image.fill(Qt.GlobalColor.transparent)
+
+        page = self._page_glass()
+        if page is not None:
+            offset = self.mapTo(page, QPoint(0, 0))
+            region = QRegion(offset.x(), offset.y(),
+                             self.width(), self.height())
+            # flags=0：只要 HighLightPanel 自己绘制的页面玻璃，不要把它的
+            # 子控件（其中就包括这些卡片）画进去。
+            page.render(image, QPoint(-offset.x(), -offset.y()), region,
+                        QWidget.RenderFlag(0))
+
+        # 用 render(flags=DrawChildren) 而不是 grab()：grab() 会先用不透明的
+        # 调色板窗口色铺底，Hero 底部真正的 alpha 渐隐会被吃掉。
+        self._hero.render(image, QPoint(0, 0), QRegion(self._hero.rect()),
+                          QWidget.RenderFlag.DrawChildren)
+
+        self._source_cache = image
+        self._source_cache_key = key
+        return image
+
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self._hero.setGeometry(0, 0, self.width(), GradientImage.HEIGHT)
+        shadow = GalleryCard.SHADOW_MARGIN
         self._row.setGeometry(
-            0, self.card_top_y(), self.width(), LinkCard.HEIGHT
+            0,
+            self.card_top_y() - shadow,
+            self.width(),
+            LinkCard.HEIGHT + 2 * shadow,
         )
 
 
@@ -919,14 +1257,42 @@ def assets(*path):
         raise FileNotFoundError(f'Path {path} is not exist.')
     return path
 
+def create_version_card(version):
+    bubble_card_layout = QVBoxLayout()
+    # 默认 QVBoxLayout 的四边 contentsMargins 是 9px，和 10px 的字差不多大；
+    # 压成紧凑的胶囊：左右 8、上下 4。
+    bubble_card_layout.setContentsMargins(8, 4, 8, 4)
+    bubble_card_layout.setSpacing(0)
+    bubble_text = QLabel(version)
+    bubble_text.setStyleSheet('font-size: 10px;')
+
+    bubble_card_layout.addWidget(bubble_text)
+    bubble_card = GalleryCard(bubble_card_layout)
+    bubble_card.set_theme({'dark_bg_default': '#141c30'})
+
+    return bubble_card
+
 def _home_hero_layout():
     """渐变图片上方挂载的内容：大标题 + 副标题。"""
     layout = QVBoxLayout()
     layout.setContentsMargins(36, 50, 0, 0)
-    layout.setSpacing(8)
+    layout.setSpacing(4)
 
-    bubble_version = QLabel(f'Bubble UI {bubble.__version__}')
-    uiml_version = QLabel(f'UIML {uiml.__version__}')
+    bubble_version_layout = QHBoxLayout()
+    bubble_version = QLabel(f'Bubble UI {bubble.__version__.split('-')[0]}')
+
+    # 添加
+    bubble_version_layout.addWidget(bubble_version)
+    bubble_version_layout.addWidget(create_version_card(bubble.__version__.split('-')[1]))
+    bubble_version_layout.addStretch()
+
+    uiml_version_layout = QHBoxLayout()
+    uiml_version = QLabel(f'UIML {uiml.__version__.split('-')[0]}')
+
+    # 添加
+    uiml_version_layout.addWidget(uiml_version)
+    uiml_version_layout.addWidget(create_version_card(uiml.__version__.split('-')[1]))
+    uiml_version_layout.addStretch()
 
     text = QLabel('Bubble UI Gallery')
 
@@ -934,8 +1300,8 @@ def _home_hero_layout():
     bubble_version.setStyleSheet('font-family: "Segoe UI"; font-weight: 600;')
     uiml_version.setStyleSheet('font-family: "Segoe UI"; font-weight: 600;')
 
-    layout.addWidget(bubble_version)
-    layout.addWidget(uiml_version)
+    layout.addLayout(bubble_version_layout)
+    layout.addLayout(uiml_version_layout)
     layout.addWidget(text)
     layout.addStretch(0)
 
@@ -945,13 +1311,9 @@ def _home_cards():
     """首页示例卡片：两张站内、一张外链。"""
     icon = assets('icon.png')
     return [
-        # LinkCard(icon, 'Bubble UI', '窗口玻璃、导航与主题色。'),
-        # LinkCard(icon, 'UIML', 'XML 布局与控件绑定。'),
-        # LinkCard(icon, 'GitHub', '源码与版本记录。', external=True),
-        # LinkCard(icon, 'GitHub', '源码与版本记录。', external=True),
-        # LinkCard(icon, 'GitHub', '源码与版本记录。', external=True),
-        # LinkCard(icon, 'GitHub', '源码与版本记录。', external=True),
-        # LinkCard(icon, 'GitHub', '源码与版本记录。', external=True),
+        LinkCard(icon, 'Bubble UI', '窗口玻璃、导航与主题色。'),
+        LinkCard(icon, 'UIML', 'XML 布局与控件绑定。'),
+        LinkCard(icon, 'GitHub', '源码与版本记录。', external=True),
     ]
 
 def _home_layout():
@@ -961,6 +1323,7 @@ def _home_layout():
     layout.setSpacing(0)
 
     layout.addWidget(_HomeBanner(_home_cards()))
+    layout.addWidget(QLabel('Hello'))
     layout.addStretch(0)
 
     return layout
@@ -973,7 +1336,7 @@ def reload_githubicon(is_dark):
 
 CWD = Path(__file__).parent.resolve()
 
-app = QApplication(sys.argv)
+app = QApplication.instance() or QApplication(sys.argv)
 i18n = i18nManager()
 # i18n.select_section = 'en'
 register_parser(i18n)

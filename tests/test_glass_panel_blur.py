@@ -178,7 +178,7 @@ def test_without_source_blur_is_inert(app):
 
 
 def test_gallery_cards_blur_the_hero(app):
-    """Gallery 首页卡片把背后的 Hero 交给 GlassPanel 做应用内模糊。"""
+    """Gallery 首页卡片用 banner（Hero + 页面玻璃）做应用内模糊源。"""
     import importlib.util
     from pathlib import Path
 
@@ -192,13 +192,18 @@ def test_gallery_cards_blur_the_hero(app):
 
     banner = gallery._HomeBanner(gallery._home_cards())
     try:
-        hero = banner.hero()
         assert banner.cards()
         for card in banner.cards():
+            assert isinstance(card, gallery.LinkCard)
+            assert isinstance(card, gallery.GalleryCard)
             assert isinstance(card, gallery.GlassPanel)
             assert card.default_item == "card"
-            assert card.blurSource() is hero
+            assert card.glass_enabled()
+            assert card.blurSource() is banner
             assert card.background_style.blur > 0
+        # 模糊源合成图比 Hero 高：必须铺到卡片底边（Hero 只到 340px）。
+        source = banner.render_source_image()
+        assert source.height() >= banner.card_top_y() + banner.cards()[0].height()
     finally:
         banner.deleteLater()
         app.processEvents()

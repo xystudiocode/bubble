@@ -324,13 +324,6 @@ def paint_frost_overlay(
         edge.setColorAt(1.0, QColor(255, 255, 255, int(style.border * 0.95)))
         painter.setPen(QPen(QBrush(edge), 1.0))
         painter.drawPath(rounded_path(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius))
-        # Inner shadow at the bottom gives the pane a little physical weight.
-        inner = QLinearGradient(rect.left(), rect.bottom() - 28, rect.left(), rect.bottom())
-        inner.setColorAt(0.0, QColor(0, 0, 0, 0))
-        inner.setColorAt(1.0, QColor(0, 0, 0, 38))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setClipPath(rounded_path(rect.adjusted(0.5, 0.5, -0.5, -0.5), max(0.0, radius - 0.5)))
-        painter.fillRect(QRectF(rect.left(), rect.bottom() - 28, rect.width(), 28), inner)
 
     painter.restore()
 
