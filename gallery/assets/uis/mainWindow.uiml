@@ -8,7 +8,7 @@
         </defineBackdrop>
         <useBackdrop backdrop="normal" />
     </bubble::Window.backdrop> 
-    <bubble::Window.titlebar height=48>
+    <bubble::Window.titlebar height=48 subtitle='Dev' controlHeight=32>
         <layout direction="h">
             <bubble::IconInput FixedWidth=600 leftPlaceholder="Search controls or samples..." rightPlaceholder="&#xE721;"  />
         </layout>
@@ -21,8 +21,9 @@
             titlebarInit='false'
         >
             <NavigateItem name='home' fonticon='&#xE80F;' lang_binds='navagtion.home' layout=_home_layout() />
-            <NavigateItem name='debug_hello' fonticon='&#xEC7A;' text='hello' layout=assets('uis', 'settingPage.uiml') />
-            <NavigateFoldItem name='debug_fold' fonticon='&#xEC7A;' text='fold' layout=load_layout(assets('uis', 'settingPage.uiml')).show()></NavigateFoldItem>
+            <NavigateItem name='debug_hello' fonticon='&#xEC7A;' text='hello' layout=assets('uis', 'helloPage.uiml') />
+            <NavigateItem name='iconography' fonticon='&#xED58;' text='Iconography' layout=_iconography_layout() />
+            <NavigateFoldItem name='debug_fold' fonticon='&#xEC7A;' text='fold' layout=load_layout(assets('uis', 'helloPage.uiml'))></NavigateFoldItem>
         </bubble::NavigationView>
     </content>
 </bubble::Window>

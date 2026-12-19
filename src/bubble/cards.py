@@ -134,18 +134,12 @@ class TextLabel(QLabel):
 class Card(QWidget):
     """基础卡片：只负责背景、圆角与边框，并挂载一个外部布局。
 
-    组件层级：Card 通过 ``@level_component(contribution=1)`` 为所有子控件
-    增加 1 级；Card 自己的层级不包含这个 +1（例如挂在主窗口下时 raw=0）。
-    ContentCard / Expander / PressableRow 都继承 Card，因此自动具备同样
-    的层级贡献，无需重复声明。
-
     参数：
         layout —— 要挂载到卡片上的布局（None 则只是一块背景板）。
                   布局的边距 / 间距完全由调用方决定，Card 不做干预。
 
     配色：底色 / 边框色的默认值见 _BG、_BORDER，可由 qss 里的
-          `.Card { qproperty-bg_color: ...; qproperty-border_color: ...; }` 覆盖
-          （临时配色表见 Gui/res/styles/dark.qss）；圆角、边框宽度等形状属性仍由代码控制。
+          `.Card { qproperty-bg_color: ...; qproperty-border_color: ...; }` 覆盖；圆角、边框宽度等形状属性仍由代码控制。
 
     示例：
         layout = QVBoxLayout()

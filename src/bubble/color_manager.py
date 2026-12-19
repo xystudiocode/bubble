@@ -23,7 +23,7 @@ from .QUI import *
 
 __all__ = [
     'DEFAULT_ACCENT', 'WHITE_TEXT', 'BLACK_TEXT', 'DISABLED_ALPHA',
-    'change_color_light', 'AccentPalette', 'ColorModeManager',
+    'change_color_light', 'ColorPalette', 'ColorModeManager',
 ]
 
 #: 浅色模式主题色；深色模式由它提亮 20% 得到。
@@ -98,9 +98,11 @@ def _as_hex(color: QColor) -> str:
     return color.name(QColor.HexRgb).lower()
 
 
-def _rgba(color: QColor, alpha: int = DISABLED_ALPHA) -> str:
-    return f'rgba({color.red()}, {color.green()}, {color.blue()}, {int(alpha)})'
+def _rgba(color: QColor) -> str:
+    return f'rgba({color.red()}, {color.green()}, {color.blue()}, {color.alpha()})'
 
+def _to_rgba(color: QColor, alpha: int = DISABLED_ALPHA) -> str:
+    return f'rgba({color.red()}, {color.green()}, {color.blue()}, {int(alpha)})'
 
 def _normalize_accent(color: str | QColor) -> str:
     text = color if isinstance(color, QColor) else str(color).strip()
@@ -178,16 +180,43 @@ def _windows_accent_color() -> QColor | None:
 
 
 @dataclass(frozen=True)
-class AccentPalette:
+class ColorPalette:
     """当前明暗模式下的一套主题色。"""
 
-    accent: QColor
-    hover: QColor
-    pressed: QColor
-    disabled: QColor
-    foreground: QColor
-    inverse_foreground: QColor
+    accent_base: QColor
+    accent_hover: QColor
+    accent_pressed: QColor
+    accent_disabled: QColor
+    accent_foreground: QColor
+    accent_inverse_foreground: QColor
 
+    accent_bg: QColor
+    accent_border: QColor
+    accent_darker_border: QColor
+
+    base_window: QColor
+    base_bg: QColor
+    base_bg_hover: QColor
+    base_bg_pressed: QColor
+    base_bg_disabled: QColor
+    base_bg_border: QColor
+    base_bg_lighter_border: QColor
+    base_bg_darker_border: QColor
+
+    select_bg: QColor
+    select_bg_hover: QColor
+    select_bg_pressed: QColor
+
+    no_bg_hover: QColor
+    no_bg_pressed: QColor
+
+    toggle_off_track: QColor
+    toggle_off_border: QColor
+    toggle_off_thumb: QColor
+    toggle_off_hover: QColor
+    toggle_off_pressed: QColor
+
+    description_text_color: QColor
 
 class ColorModeManager(QObject):
     """应用级颜色托管服务。
@@ -357,7 +386,7 @@ class ColorModeManager(QObject):
     @property
     def accent(self) -> QColor:
         """当前明暗模式下生效的主题色。"""
-        return self.dark_accent if self._dark else self.light_accent
+        return self._dark_accent if self._dark else self._light_accent
 
     @property
     def foreground(self) -> QColor:
@@ -396,7 +425,7 @@ class ColorModeManager(QObject):
     def reset_accent(self) -> QColor:
         """还原为默认主题色 :data:`DEFAULT_ACCENT`。"""
         self.set_accent(DEFAULT_ACCENT)
-        return self.light_accent
+        return self._light_accent
 
     def _hover_color(self, accent: QColor) -> QColor:
         # 浅色模式悬浮变亮 10%；深色模式变亮 5%。
@@ -406,24 +435,108 @@ class ColorModeManager(QObject):
         # 浅色模式悬浮提亮 20%；深色模式变暗 1%。
         return change_color_light(accent, -0.05 if self._dark else 0.2)
 
-    def palette(self) -> AccentPalette:
+    def palette(self) -> ColorPalette:
         """当前明暗模式下的一套完整主题色。"""
         accent = self.accent
-        return AccentPalette(
-            accent=QColor(accent),
-            hover=self._hover_color(accent),
-            pressed=self._pressed_color(accent),
-            disabled=change_color_light(accent, 0.3),
-            foreground=self.foreground,
-            inverse_foreground=self.inverse_foreground,
+        if self._dark:
+            no_bg_hover   = QColor(0, 0, 0, 16)
+            no_bg_pressed = QColor(0, 0, 0, 32)
+            off_track         = QColor('#1d1d1d')
+            off_border        = QColor('#9b9b9b')
+            off_thumb         = QColor('#cfcfcf')
+            off_hover_track   = QColor('#2a2a2a')
+            off_pressed_track = QColor('#303030')
+
+            # change_color_light 本就返回 QColor，无需再 _as_hex
+            accent_bg            = change_color_light(accent, 0.05)
+            accent_border        = change_color_light(accent, 0.15)
+            accent_darker_border = change_color_light(accent, 0.07)
+
+            base_color            = QColor('#272727')
+            default               = QColor('#2d2d2d')
+            default_hover         = QColor('#323232')
+            default_pressed       = QColor('#1f1f1f')
+            default_disabled      = QColor('#2a2a2a')
+            default_border        = QColor('#303030')
+            default_lighter_border = QColor('#9a9a9a')
+            default_darker_border  = QColor('#303030')
+
+            selected         = QColor('#2d2d2d')
+            selected_hover   = QColor('#292929')
+            selected_pressed = QColor('#2d2d2d')
+
+            description = QColor('#cccccc')
+        else:
+            no_bg_hover   = QColor(0, 0, 0, 16)
+            no_bg_pressed = QColor(0, 0, 0, 32)
+            off_track         = QColor('#ededed')
+            off_border        = QColor('#828282')
+            off_thumb         = QColor('#575757')
+            off_hover_track   = QColor('#e5e5e5')
+            off_pressed_track = QColor('#dcdcdc')
+
+            accent_bg            = change_color_light(accent, -0.1)
+            accent_border        = change_color_light(accent, 0.1)
+            accent_darker_border = change_color_light(accent, -0.5)
+
+            base_color            = QColor('#f9f9f9')
+            default               = QColor('#fbfbfb')
+            default_hover         = QColor('#f6f6f6')
+            default_pressed       = QColor('#ffffff')
+            default_disabled      = QColor('#f5f5f5')
+            default_border        = QColor('#e5e5e5')
+            default_lighter_border = QColor('#888889')
+            default_darker_border  = QColor('#cccccc')
+
+            selected         = QColor('#eaeaea')
+            selected_hover   = QColor('#ededed')
+            selected_pressed = QColor('#eaeaea')
+
+            description = QColor('#5c5c5c')
+
+        return ColorPalette(
+            accent_base=QColor(accent),
+            accent_hover=self._hover_color(accent),
+            accent_pressed=self._pressed_color(accent),
+            accent_disabled=change_color_light(accent, 0.3),
+            accent_foreground=self.foreground,
+            accent_inverse_foreground=self.inverse_foreground,
+
+            accent_bg=accent_bg,
+            accent_border=accent_border,
+            accent_darker_border=accent_darker_border,
+
+            base_window=base_color,
+            base_bg=default,
+            base_bg_hover=default_hover,
+            base_bg_pressed=default_pressed,
+            base_bg_disabled=default_disabled,
+            base_bg_border=default_border,
+            base_bg_darker_border=default_darker_border,
+            base_bg_lighter_border=default_lighter_border,
+
+            select_bg=selected,
+            select_bg_hover=selected_hover,
+            select_bg_pressed=selected_pressed,
+
+            no_bg_hover=no_bg_hover,
+            no_bg_pressed=no_bg_pressed,
+
+            toggle_off_track=off_track,
+            toggle_off_border=off_border,
+            toggle_off_thumb=off_thumb,
+            toggle_off_hover=off_hover_track,
+            toggle_off_pressed=off_pressed_track,
+
+            description_text_color=description
         )
 
     def _build_palette(self) -> QPalette:
         """当前明暗模式下用于应用级 palette 的中性色。"""
         colors = self.palette()
-        foreground = colors.foreground
-        accent = colors.accent
-        inverse = colors.inverse_foreground
+        foreground = colors.accent_foreground
+        accent = colors.accent_base
+        inverse = colors.accent_inverse_foreground
 
         if self._dark:
             window = QColor(_DARK_WINDOW)
@@ -510,65 +623,44 @@ class ColorModeManager(QObject):
     def stylesheet(self) -> str:
         """返回当前主题对应的 qss 片段（带起止标记）。"""
         palette = self.palette()
-        accent = _as_hex(palette.accent)
-        hover = _as_hex(palette.hover)
-        pressed = _as_hex(palette.pressed)
-        foreground = _as_hex(palette.foreground)
-        inverse = _as_hex(palette.inverse_foreground)
-        disabled = _rgba(palette.disabled)
-        disabled_foreground = _rgba(palette.foreground)
-        disabled_inverse = _rgba(palette.inverse_foreground)
+        accent = _as_hex(palette.accent_base)
+        accent_hover = _as_hex(palette.accent_hover)
+        accent_pressed = _as_hex(palette.accent_pressed)
+        accent_foreground = _as_hex(palette.accent_foreground)
+        accent_inverse = _as_hex(palette.accent_inverse_foreground)
+        accent_disabled = _rgba(palette.accent_disabled)
+        accent_disabled_foreground = _to_rgba(palette.accent_foreground)
+        accent_disabled_inverse = _to_rgba(palette.accent_inverse_foreground)
 
-        if self._dark:
-            no_bg_hover = 'rgba(255, 255, 255, 20)'
-            no_bg_pressed = 'rgba(255, 255, 255, 36)'
-            off_track = '#1d1d1d'
-            off_border = '#9b9b9b'
-            off_thumb = '#cfcfcf'
-            off_hover_track = '#2a2a2a'
-            off_pressed_track = '#303030'
+        # hex 类
+        accent_bg             = _as_hex(palette.accent_bg)
+        accent_border         = _as_hex(palette.accent_border)
+        accent_darker_border  = _as_hex(palette.accent_darker_border)   # 注意: palette 里叫 darker
 
-            accent_bg = _as_hex(change_color_light(accent, 0.05))
-            accent_border = _as_hex(change_color_light(accent, 0.15))
-            accent_darken_border = _as_hex(change_color_light(accent, 0.07))
+        base_color            = _as_hex(palette.base_window)            # base_color ← base_window
+        default               = _as_hex(palette.base_bg)
+        default_hover         = _as_hex(palette.base_bg_hover)
+        default_pressed       = _as_hex(palette.base_bg_pressed)
+        default_disabled      = _as_hex(palette.base_bg_disabled)
+        default_border        = _as_hex(palette.base_bg_border)
+        default_darker_border = _as_hex(palette.base_bg_darker_border)
+        default_lighter_border= _as_hex(palette.base_bg_lighter_border)
 
-            base_color = '#272727'
-            default = '#2d2d2d'
-            default_hover = '#323232'
-            default_pressed = '#1f1f1f'
-            default_disabled = "#2a2a2a"
-            default_border = '#303030'
-            default_lighten_border = '#9a9a9a'
-            default_darken_border = '#303030'
+        selected              = _as_hex(palette.select_bg)
+        selected_hover        = _as_hex(palette.select_bg_hover)
+        selected_pressed      = _as_hex(palette.select_bg_pressed)
 
-            selected = '#2d2d2d'
-            selected_hover = '#292929'
-            selected_pressed = '#2d2d2d'
-        else:
-            no_bg_hover = 'rgba(0, 0, 0, 16)'
-            no_bg_pressed = 'rgba(0, 0, 0, 32)'
-            off_track = '#ededed'
-            off_border = '#828282'
-            off_thumb = '#575757'
-            off_hover_track = '#e5e5e5'
-            off_pressed_track = '#dcdcdc'
+        off_track             = _as_hex(palette.toggle_off_track)
+        off_border            = _as_hex(palette.toggle_off_border)
+        off_thumb             = _as_hex(palette.toggle_off_thumb)
+        off_hover_track       = _as_hex(palette.toggle_off_hover)
+        off_pressed_track     = _as_hex(palette.toggle_off_pressed)
 
-            accent_bg = _as_hex(change_color_light(accent, -0.1))
-            accent_border = _as_hex(change_color_light(accent, 0.1))
-            accent_darken_border = _as_hex(change_color_light(accent, -0.5))
+        # rgba 类（这两个原本就是 rgba() 字符串，带 alpha）
+        no_bg_hover           = _rgba(palette.no_bg_hover)
+        no_bg_pressed         = _rgba(palette.no_bg_pressed)
 
-            base_color = '#f9f9f9'
-            default = '#fbfbfb'
-            default_hover = '#f6f6f6'
-            default_pressed = '#ffffff'
-            default_disabled = "#f5f5f5"
-            default_border = '#e5e5e5'
-            default_lighten_border = '#888889'
-            default_darken_border = '#cccccc'
-
-            selected = '#eaeaea'
-            selected_hover = '#ededed'
-            selected_pressed = '#eaeaea'
+        description = _as_hex(palette.description_text_color)
 
         off_disabled_track = _rgba(QColor(off_track))
         off_disabled_border = _rgba(QColor(off_border))
@@ -586,7 +678,7 @@ QPushButton {{
     padding: 6px 12px;
 
     border: 1px solid {default_border};
-    border-bottom-color: {default_darken_border};
+    border-bottom-color: {default_darker_border};
     background-color: {default};
 }}
 
@@ -596,123 +688,144 @@ QPushButton:hover {{
 
 QPushButton:pressed {{
     background-color: {default_pressed};
-    color: {disabled_foreground};
+    color: {accent_disabled_foreground};
 }}
 
 QPushButton:disabled {{
     background-color: {default_disabled};
-    color: {disabled_foreground};
+    color: {accent_disabled_foreground};
 }}
 
 /* {mode} accent={accent} */
 QPushButton.accent {{
-    color: {inverse};
+    color: {accent_inverse};
     background-color: {accent_bg};
 
     border: 1px solid {accent_border};
-    border-bottom-color: {accent_darken_border};
+    border-bottom-color: {accent_darker_border};
 }}
+
 QPushButton.accent:hover {{
-    background-color: {hover};
+    background-color: {accent_hover};
 }}
+
 QPushButton.accent:pressed {{
-    background-color: {pressed};
-    border-color: {pressed};
-    color: {disabled_inverse};
+    background-color: {accent_pressed};
+    border-color: {accent_pressed};
+    color: {accent_disabled_inverse};
 }}
+
 QPushButton.accent:disabled {{
-    background-color: {disabled};
-    border-color: {disabled};
-    color: {disabled_inverse};
+    background-color: {accent_disabled};
+    border-color: {accent_disabled};
+    color: {accent_disabled_inverse};
 }}
+
 QPushButton.noBg, QPushButton.no_bg {{
     background-color: transparent;
     border: none;
-    color: {foreground};
+    color: {accent_foreground};
 }}
+
 QPushButton.noBg:hover, QPushButton.no_bg:hover {{
     background-color: {no_bg_hover};
 }}
+
 QPushButton.noBg:pressed, QPushButton.no_bg:pressed {{
     background-color: {no_bg_pressed};
 }}
+
 QPushButton.noBg:disabled, QPushButton.no_bg:disabled {{
     background-color: transparent;
-    color: {disabled_foreground};
+    color: {accent_disabled_foreground};
 }}
+
 QPushButton.accent-fore {{
     color: {accent_bg};
 }}
+
 QPushButton.accent-fore:hover {{
-    color: {hover};
+    color: {accent_hover};
 }}
+
 QPushButton.accent-fore:pressed {{
-    color: {pressed};
+    color: {accent_pressed};
 }}
+
 QPushButton.accent-fore:disabled {{
-    color: {disabled};
+    color: {accent_disabled};
 }}
+
 ToggleSwitch {{
-    qproperty-labelColor: {foreground};
+    qproperty-labelColor: {accent_foreground};
 }}
+
 ToggleSwitch[visualState="off"] {{
     qproperty-trackColor: {off_track};
     qproperty-borderColor: {off_border};
     qproperty-thumbColor: {off_thumb};
-    qproperty-labelColor: {foreground};
+    qproperty-labelColor: {accent_foreground};
 }}
+
 ToggleSwitch[visualState="off-hover"] {{
     qproperty-trackColor: {off_hover_track};
     qproperty-borderColor: {off_border};
     qproperty-thumbColor: {off_thumb};
-    qproperty-labelColor: {foreground};
+    qproperty-labelColor: {accent_foreground};
 }}
+
 ToggleSwitch[visualState="off-pressed"] {{
     qproperty-trackColor: {off_pressed_track};
     qproperty-borderColor: {off_border};
     qproperty-thumbColor: {off_thumb};
-    qproperty-labelColor: {foreground};
+    qproperty-labelColor: {accent_foreground};
 }}
+
 ToggleSwitch[visualState="disabled-off"] {{
     qproperty-trackColor: {off_disabled_track};
     qproperty-borderColor: {off_disabled_border};
     qproperty-thumbColor: {off_disabled_thumb};
-    qproperty-labelColor: {disabled_foreground};
+    qproperty-labelColor: {accent_disabled_foreground};
 }}
+
 ToggleSwitch[visualState="on"] {{
     qproperty-trackColor: {accent_bg};
     qproperty-borderColor: {accent};
-    qproperty-thumbColor: {inverse};
-    qproperty-labelColor: {foreground};
+    qproperty-thumbColor: {accent_inverse};
+    qproperty-labelColor: {accent_foreground};
 }}
+
 ToggleSwitch[visualState="on-hover"] {{
-    qproperty-trackColor: {hover};
-    qproperty-borderColor: {hover};
-    qproperty-thumbColor: {inverse};
-    qproperty-labelColor: {foreground};
+    qproperty-trackColor: {accent_hover};
+    qproperty-borderColor: {accent_hover};
+    qproperty-thumbColor: {accent_inverse};
+    qproperty-labelColor: {accent_foreground};
 }}
+
 ToggleSwitch[visualState="on-pressed"] {{
-    qproperty-trackColor: {pressed};
-    qproperty-borderColor: {pressed};
-    qproperty-thumbColor: {inverse};
-    qproperty-labelColor: {foreground};
+    qproperty-trackColor: {accent_pressed};
+    qproperty-borderColor: {accent_pressed};
+    qproperty-thumbColor: {accent_inverse};
+    qproperty-labelColor: {accent_foreground};
 }}
+
 ToggleSwitch[visualState="disabled-on"] {{
-    qproperty-trackColor: {disabled};
-    qproperty-borderColor: {disabled};
-    qproperty-thumbColor: {disabled_inverse};
-    qproperty-labelColor: {disabled_foreground};
+    qproperty-trackColor: {accent_disabled};
+    qproperty-borderColor: {accent_disabled};
+    qproperty-thumbColor: {accent_disabled_inverse};
+    qproperty-labelColor: {accent_disabled_foreground};
 }}
+
 NavigationView {{
     qproperty-selectedBg: {selected};
     qproperty-selectedHoverBg: {selected_hover};
     qproperty-selectedPressedBg: {selected_pressed};
     qproperty-hoverBg: {default};
     qproperty-pressedBg: {selected_hover};
-    qproperty-textColor: {foreground};
-    qproperty-pressedText: {disabled_foreground};
-    qproperty-separatorColor: {_rgba(QColor(foreground), 0x66)};
-    qproperty-dividerColor: {_rgba(QColor(foreground), 0x33)};
+    qproperty-textColor: {accent_foreground};
+    qproperty-pressedText: {accent_disabled_foreground};
+    qproperty-separatorColor: {_to_rgba(QColor(accent_foreground), 0x66)};
+    qproperty-dividerColor: {_to_rgba(QColor(accent_foreground), 0x33)};
     qproperty-indicatorColor: {accent};
     qproperty-indicatorWidth: 2;
     qproperty-indicatorHeight: 16;
@@ -726,9 +839,10 @@ HighLightPanel {{
     qproperty-bg_color: transparent;
     qproperty-cornerRadius: 8;
 }}
+
 HoverToolTip {{
     qproperty-tipBgColor: {base_color};
-    qproperty-tipTextColor: {foreground};
+    qproperty-tipTextColor: {accent_foreground};
     qproperty-tipRadius: 8;
     qproperty-tipPaddingX: 6;
     qproperty-tipPaddingY: 6;
@@ -738,9 +852,11 @@ HoverToolTip {{
     qproperty-tipOffsetX: 0;
     qproperty-tipOffsetY: -36;
 }}
+
 _CapsuleScrollBar {{
-    qproperty-barColor: {_rgba(QColor(foreground), 0x66)};
+    qproperty-barColor: {_to_rgba(QColor(accent_foreground), 0x66)};
 }}
+
 QLineEdit {{
     font-size: 14px;
     height: 30px;
@@ -748,20 +864,85 @@ QLineEdit {{
 
     background-color: {default};
     border: 1px solid {default_border};
-    color: {foreground};
+    color: {accent_foreground};
 
     border-radius: 4px;
-    border-bottom: 1px solid {default_lighten_border};
+    border-bottom: 1px solid {default_lighter_border};
 }}
+
 QLineEdit:hover {{
     background-color: {default_hover};
 }}
+
 QLineEdit:focus {{
     background-color: {default_pressed};
     border-bottom: 2px solid {accent};
 }}
+
 QLineEdit:diabled {{
     background-color: {default_disabled};
+}}
+
+Card {{
+    qproperty-bg_color: {default_hover};
+    qproperty-border_color: {default_border}
+}}
+
+.DescriptionText {{
+    font-size: 12px;
+    font-family: "Segoe UI", "Microsoft Yahei UI";
+    color: {description} 
+}}
+
+.CaptionText {{
+    font-size: 12px;
+    font-family: "Segoe UI", "Microsoft Yahei UI"; 
+}}
+
+.BodyText {{
+    font-size: 14px;
+    font-family: "Segoe UI", "Microsoft Yahei UI";
+}}
+
+.BodyStrongText {{
+    font-size: 14px;
+    font-family: "Segoe UI", "Microsoft Yahei UI"; 
+    font-weight: 600;
+}}
+
+.BodyLargeText {{
+    font-family: "Segoe UI", "Microsoft Yahei UI"; 
+    font-size: 18px; 
+}}
+
+.BodyLargeStrongText {{
+    font-family: "Segoe UI", "Microsoft Yahei UI"; 
+    font-size: 18px; 
+    font-weight: 600;
+}}
+
+.SubtitleText {{
+    font-family: "Segoe UI", "Microsoft Yahei UI"; 
+    font-size: 20px; 
+    font-weight: 600;
+}}
+
+.TitleText {{
+    font-family: "Segoe UI", "Microsoft Yahei UI"; 
+    font-size: 28px; 
+    font-weight: 600;
+}}
+
+.TitleLargeText {{
+    font-family: "Segoe UI", "Microsoft Yahei UI"; 
+    font-size: 40px; 
+    font-weight: 600;
+}}
+
+.DisplayText {{
+    font-family: "Segoe UI", "Microsoft Yahei UI"; 
+    font-size: 68px; 
+    font-weight: 600;
 }}
 {_QSS_END}'''
 

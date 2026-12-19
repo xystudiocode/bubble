@@ -96,8 +96,8 @@ _normal.addItem("sidebar_light", FrostStyle(
     frost=0,
     noise=0,
     sheen=0,
-    saturation=80,
-    brightness=120,
+    saturation=100,
+    brightness=140,
 ))
 
 #: 导航 flyout 玻璃（圆角 4px）。

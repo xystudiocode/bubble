@@ -19,6 +19,7 @@ from .icon import FontIcon
 from .color_manager import ColorModeManager
 from .glasskit.config import backdrop
 
+from dataclasses import dataclass
 from typing import Any
 
 __all__ = [
@@ -380,7 +381,18 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
                 raise uiml.UIMLException('The component "bubble::MainWindow.titlebar" must have zero or one child component')
 
             _add_smart(window.title_bar.custom_layout, uiml.UIMLLayout(uiml.compile_ui(title_content_list[0])).show())
-            window.title_bar.set_title_bar_height(title_content[0].get('height', 32))
+            title = title_content[0]
+            titlebar = window.title_bar
+    
+            titlebar.set_title_bar_height(title.get('height', 32))
+            titlebar.setSubTitle(title.get('subtitle', ''))
+
+            if title.get('removeTitle', False):
+                titlebar.removeTitleArea()
+            if title.get('removeControls', False):
+                titlebar.removeControls()
+
+            titlebar.setControlHeight(title.get('controlHeight', 0))
 
         ui_content = _find_key(ui_data.get('content', []), 'content')
         ui_length = len(ui_content)
@@ -521,7 +533,7 @@ class BubbleLayout(uiml.UIMLLayout):
         elif isinstance(layout, uiml.UIMLLayout):
             return layout.show()
         else:
-            raise uiml.UIMLException('Layout must uiml::UIMLLayout or QLayout.')
+            raise uiml.UIMLException(f'Layout must uiml::UIMLLayout or QLayout, got {type(layout)}')
 
 # 注册到 uiml 的解析器/字段列表；reset=True 时需要能移除后重新注册
 _PARSER_ITEMS = (

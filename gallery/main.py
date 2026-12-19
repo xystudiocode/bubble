@@ -20,6 +20,16 @@ import uiml
 from pathlib import Path
 from dataclasses import dataclass, fields
 import os
+import sys
+import json
+
+# gallery 不是包：脚本直接运行或经 importlib 加载时，把自身目录放进
+# sys.path，保证 `import search` 总能找到同目录的 search.py。
+_GALLERY_DIR = str(Path(__file__).resolve().parent)
+if _GALLERY_DIR not in sys.path:
+    sys.path.insert(0, _GALLERY_DIR)
+
+import search
 
 backdrop_config = backdrop.normalConfig
 
@@ -39,15 +49,15 @@ backdrop_config.setItem("card_dark", FrostStyle(
 
 backdrop_config.setItem("card_light", FrostStyle(
     tint="#f5f5f5",
-    opacity=80,
-    blur=64,
-    frost=0,
-    noise=0,
+    opacity=50,
+    blur=16,
+    frost=5,
+    noise=15,
     sheen=0,
     saturation=95,
     brightness=105,
     border=2,
-    radius=8,
+    radius=9,
     vignette=9,
 ))
 
@@ -135,7 +145,7 @@ class GradientImage(QWidget):
     """
 
     #: 固定高度（px）。
-    HEIGHT = 340
+    HEIGHT = 350
 
     #: 左上角圆角半径（px）；其余三个角保持直角。
     TOP_LEFT_RADIUS = 8
@@ -629,12 +639,12 @@ class GalleryCardTheme:
 
 #: 没有自定义主题时 GalleryCard 的默认主题（12 项，key = mode_part_status）。
 _GALLERY_CARD_THEME = GalleryCardTheme(
-    light_bg_default='#f5f5f5',
-    light_border_default=QColor(0, 0, 0, 20),
-    light_bg_hover=QColor(0, 0, 0, 16),
-    light_border_hover=QColor(0, 0, 0, 48),
-    light_bg_pressed=QColor(0, 0, 0, 32),
-    light_border_pressed=QColor(0, 0, 0, 72),
+    light_bg_default='#fbfbfb',
+    light_border_default='#e5e5e5',
+    light_bg_hover='#f2f2f2',
+    light_border_hover='#e2e2e2',
+    light_bg_pressed='#f2f2f2',
+    light_border_pressed='#e2e2e2',
     dark_bg_default='#2e2e2e',
     dark_border_default=QColor(255, 255, 255, 20),
     dark_bg_hover=QColor(255, 255, 255, 20),
@@ -673,12 +683,12 @@ class GalleryCard(GlassPanel):
     """
 
     #: 无玻璃时的圆角半径。
-    RADIUS = 8
+    RADIUS = 4
 
     #: 外阴影：水平 0 / 向下 4px / 模糊 8px / 极淡的黑色。
-    SHADOW_BLUR = 8
+    SHADOW_BLUR = 6
     SHADOW_OFFSET_Y = 4
-    SHADOW_COLOR = QColor(0, 0, 0, 24)
+    SHADOW_COLOR = QColor(0, 0, 0, 10)
     #: 父布局至少要给外阴影预留的透明空间（模糊 8 + 向下偏移 4）。
     SHADOW_MARGIN = SHADOW_BLUR + SHADOW_OFFSET_Y
 
@@ -914,6 +924,20 @@ class GalleryCard(GlassPanel):
             self.update()
         super().mouseReleaseEvent(event)
 
+    def RemoveShadow(self) -> None:
+        """移除外阴影（``QGraphicsDropShadowEffect``）。
+
+        移除后卡片不再绘制柔和外阴影；父布局为 :attr:`SHADOW_MARGIN`
+        预留的透明空间不会自动回收。可重复调用；如需恢复，可重新构造
+        ``QGraphicsDropShadowEffect`` 并调用 ``setGraphicsEffect()``。
+        """
+        if self._shadow is None:
+            return
+        # setGraphicsEffect(None) 会删除当前 effect（Qt 文档行为），
+        # 必须先断开引用，避免 Python 侧拿到已销毁对象。
+        self.setGraphicsEffect(None)
+        self._shadow = None
+        self.update()
 
 class LinkCard(GalleryCard):
     """230×170 的链接卡片：把它排好的 layout 应用到 :class:`GalleryCard`。
@@ -987,6 +1011,15 @@ class LinkCard(GalleryCard):
         self.setAttribute(Qt.WA_StyledBackground, False)
         self.setAttribute(Qt.WA_OpaquePaintEvent, False)
 
+        self.set_theme(
+            {
+                'light_border_default': '#eaeaea',
+                'light_bg_hover': '#ededed',
+                'light_border_hover': '#e6e6e6',
+                'light_bg_pressed': '#e7ebef',
+                'light_border_pressed': '#e2e4e8'
+            }
+        )
         self._external = bool(external)
 
         # 图标：贴左边、上边各 ICON_MARGIN。
@@ -1249,6 +1282,451 @@ class _HomeBanner(QWidget):
             LinkCard.HEIGHT + 2 * shadow,
         )
 
+class FlowGrid(QWidget):
+    """宽度变化时自动重算列数的网格容器（手动定位格子，不依赖 QGridLayout）。
+
+    两种用法：
+
+    * 普通模式：``add_widgets()`` / ``set_visible_count()`` 管理实际存在
+      的控件；隐藏的尾部格子不占高度，宽度变化时只重算位置。
+    * 虚拟模式：``set_virtual_count(n)`` 设置逻辑格子总数，由调用方用
+      ``place_widget()`` / ``release_widget()`` 只挂载可视区域的少量
+      控件；高度仍按 ``n`` 个格子计算，滚动范围正确。
+
+    手动 ``setGeometry`` 比 QGridLayout 逐项重排 1500+ 子控件便宜得多，
+    也是虚拟模式能把任意槽位直接定位到网格坐标的前提。
+    """
+
+    columnsChanged = Signal(int)
+    viewportChanged = Signal()
+    SIZE = 96
+    GAP = 8
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._columns = 0
+        self._visible_count = 0
+        self._logical_count = 0
+        self._virtual = False
+        self._items: list[QWidget] = []
+        self._slot_widgets: dict[int, QWidget] = {}
+
+    # ---------- 普通模式 ----------
+    def add_widget(self, widget: QWidget) -> None:
+        """加入单个格子（兼容旧调用；批量加入请用 :meth:`add_widgets`）。"""
+        self.add_widgets([widget])
+
+    def add_widgets(self, widgets) -> None:
+        """一次加入多个格子：只做一次几何更新 / 信号发射。"""
+        widgets = list(widgets)
+        if not widgets:
+            return
+        cols = self._columns or self._columns_for(self.width())
+        self._columns = cols
+        old_count = len(self._items)
+        old_visible = self._visible_count
+        self.setUpdatesEnabled(False)
+        try:
+            for widget in widgets:
+                widget.setParent(self)
+                widget.setFixedSize(self.SIZE, self.SIZE)
+                self._items.append(widget)
+                self._place(widget, len(self._items) - 1)
+            # 之前被 set_visible_count 隐藏的旧格子重新显示，保持「前 N 个
+            # 可见」的不变量。
+            for widget in self._items[old_visible:old_count]:
+                widget.show()
+            for widget in widgets:
+                widget.show()
+            self._visible_count = len(self._items)
+            self._logical_count = len(self._items)
+        finally:
+            self.setUpdatesEnabled(True)
+        self.updateGeometry()          # 通知 QScrollArea 更新滚动范围
+        self.columnsChanged.emit(cols)
+
+    def set_visible_count(self, count: int) -> None:
+        """只显示前 ``count`` 个格子（其余隐藏，数据与控件保留复用）。"""
+        count = max(0, min(int(count), len(self._items)))
+        if count == self._visible_count:
+            return
+        old = self._visible_count
+        self._visible_count = count
+        self.setUpdatesEnabled(False)
+        try:
+            # 只有可见边界之间的格子换了状态，不必碰其余卡片。
+            for index in range(min(old, count), max(old, count)):
+                self._items[index].setVisible(index < count)
+        finally:
+            self.setUpdatesEnabled(True)
+        self.updateGeometry()
+
+    def item_count(self) -> int:
+        """逻辑格子总数（虚拟模式 = 结果总数）。"""
+        return self._logical_count if self._virtual else len(self._items)
+
+    def visible_count(self) -> int:
+        """当前实际挂载 / 可见的控件数。"""
+        return len(self._slot_widgets) if self._virtual else self._visible_count
+
+    def mounted_count(self) -> int:
+        return len(self._slot_widgets) if self._virtual else self._visible_count
+
+    def items(self) -> list[QWidget]:
+        if self._virtual:
+            return [self._slot_widgets[i] for i in sorted(self._slot_widgets)]
+        return list(self._items)
+
+    # ---------- 虚拟模式 ----------
+    def set_virtual_count(self, count: int) -> None:
+        """设置逻辑格子总数（虚拟模式）；不创建任何控件。"""
+        count = max(0, int(count))
+        self._virtual = True
+        if count == self._logical_count:
+            return
+        self._logical_count = count
+        self.updateGeometry()
+
+    def place_widget(self, widget: QWidget, index: int) -> None:
+        """把控件挂到第 ``index`` 个逻辑槽位（虚拟模式）。"""
+        self._virtual = True
+        old_slot = None
+        for slot, placed in self._slot_widgets.items():
+            if placed is widget:
+                old_slot = slot
+                break
+        if old_slot is not None and old_slot != index:
+            del self._slot_widgets[old_slot]
+        self._slot_widgets[index] = widget
+        if widget.parentWidget() is not self:
+            widget.setParent(self)
+        widget.setFixedSize(self.SIZE, self.SIZE)
+        cols = self._columns or self._columns_for(self.width())
+        self._columns = cols
+        widget.setGeometry(*self._slot_geometry(index, cols))
+        if not widget.isVisible():
+            widget.show()
+
+    def release_widget(self, widget: QWidget) -> None:
+        """把控件从槽位摘下并隐藏（保留 parent，供后续复用）。"""
+        for slot, placed in list(self._slot_widgets.items()):
+            if placed is widget:
+                del self._slot_widgets[slot]
+                break
+        # 即使父控件当前不可见也要显式 hide：否则它会保持“待显示”状态，
+        # 父控件稍后 show 时又重新冒出来。
+        widget.hide()
+
+    # ---------- 几何 ----------
+    def _columns_for(self, width: int) -> int:
+        # n 列需要 n*96 + (n-1)*8 <= width  =>  n <= (width + 8) / 104
+        return max(1, (width + self.GAP) // (self.SIZE + self.GAP))
+
+    def columns(self) -> int:
+        return self._columns or self._columns_for(self.width())
+
+    def _slot_geometry(self, index: int, cols: int) -> tuple[int, int, int, int]:
+        step = self.SIZE + self.GAP
+        return ((index % cols) * step, (index // cols) * step,
+                self.SIZE, self.SIZE)
+
+    def _place(self, widget: QWidget, index: int) -> None:
+        x, y, w, h = self._slot_geometry(index, self._columns or 1)
+        widget.setGeometry(x, y, w, h)
+
+    def _height_count(self) -> int:
+        return self._logical_count if self._virtual else self._visible_count
+
+    def _content_height(self, count: int) -> int:
+        if count <= 0:
+            return 0
+        cols = self.columns()
+        rows = (count + cols - 1) // cols
+        return rows * self.SIZE + (rows - 1) * self.GAP
+
+    def minimumSizeHint(self) -> QSize:
+        # 宽度不设下限，让 QScrollArea 能随视口缩窄并触发重新排布；
+        # 高度按（逻辑 / 可见）格子数计算，滚动范围始终正确。
+        return QSize(0, self._content_height(self._height_count()))
+
+    def sizeHint(self) -> QSize:
+        cols = self.columns()
+        return QSize(cols * self.SIZE + (cols - 1) * self.GAP,
+                     self._content_height(self._height_count()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        cols = self._columns_for(self.width())
+        changed = cols != self._columns
+        self._columns = cols
+        if changed:
+            self._reposition_all()
+            self.columnsChanged.emit(cols)
+        self.updateGeometry()
+        self.viewportChanged.emit()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.viewportChanged.emit()
+
+    def _reposition_all(self) -> None:
+        if self._virtual:
+            for index, widget in self._slot_widgets.items():
+                widget.setGeometry(*self._slot_geometry(index, self._columns))
+        else:
+            for index, widget in enumerate(self._items[:self._visible_count]):
+                widget.setGeometry(*self._slot_geometry(index, self._columns))
+
+    def clear(self) -> None:
+        """移除并销毁所有格子（普通模式与虚拟模式都适用）。"""
+        widgets = (list(self._slot_widgets.values()) if self._virtual
+                   else list(self._items))
+        for widget in widgets:
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+        self._slot_widgets.clear()
+        self._items.clear()
+        self._columns = 0           # 复位，后续 resize/add 会重新计算
+        self._visible_count = 0
+        self._logical_count = 0
+        self._virtual = False
+        self.updateGeometry()       # 通知 QScrollArea 收缩滚动范围
+
+class EllipsisLabel(QLabel):
+    def __init__(self, text="", parent=None):
+        super().__init__(parent)
+        self._text = text
+        self.setText(text)
+
+    def setText(self, text):
+        self._text = text
+        self._update_text()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_text()
+
+    def _update_text(self):
+        metrics = QFontMetrics(self.font())
+        # 根据当前宽度计算省略后的文本，ElideRight 表示在右侧加 "..."
+        elided = metrics.elidedText(self._text, Qt.ElideRight, self.width())
+        super().setText(elided)
+
+
+class IconCard(GalleryCard):
+    """图标网格卡片：上方字体图标、下方名称。
+
+    搜索时复用同一批控件，只调用 :meth:`set_icon_data` 更新内容；相同
+    图标 / 名称不会被重复设置，避免无谓的文本布局与重绘。
+    """
+
+    GLYPH_SIZE = 28
+
+    def __init__(self, data=None, parent=None) -> None:
+        card_layout = QVBoxLayout()
+        card_layout.setContentsMargins(10, 25, 10, 10)
+
+        fonticon_layout = QHBoxLayout()
+        self._glyph = FontIcon('', size=self.GLYPH_SIZE)
+        self._name = EllipsisLabel('')
+        # 只设置 class 属性：控件首次显示时 Qt 会自己 polish 应用
+        # DescriptionText，比建卡时逐个 unpolish/polish 省一次样式计算。
+        self._name.setProperty('class', 'DescriptionText')
+        self._glyph.setAlignment(Qt.AlignCenter)
+        self._name.setAlignment(Qt.AlignCenter)
+        fonticon_layout.addWidget(self._glyph)
+
+        card_layout.addLayout(fonticon_layout)
+        card_layout.addStretch()
+        card_layout.addWidget(self._name)
+
+        super().__init__(card_layout, parent, clickable=True)
+        self._item = None
+        if data is not None:
+            self.set_icon_data(data)
+
+    def set_icon_data(self, item) -> None:
+        """绑定一个图标条目（``Code`` / ``Name``）；内容未变时直接跳过。"""
+        if not isinstance(item, dict):
+            item = {}
+        code = item.get('Code', '')
+        try:
+            glyph = chr(int(code, 16)) if isinstance(code, str) and code else ''
+        except ValueError:
+            glyph = ''
+        name = item.get('Name', '')
+        name = name if isinstance(name, str) else ''
+        if self._glyph.text() != glyph:
+            self._glyph.setText(glyph)
+        if getattr(self, '_name_text', None) != name:
+            self._name_text = name
+            self._name.setText(name)
+        self._item = item
+
+    def icon_data(self):
+        """当前绑定的图标条目。"""
+        return self._item
+
+    def fonticon(self) -> FontIcon:
+        return self._glyph
+
+    def name_label(self) -> EllipsisLabel:
+        return self._name
+
+
+class _IconCardLoader(QObject):
+    """图标卡片虚拟化控制器：只为滚动视口附近创建 / 更新 IconCard。
+
+    逻辑结果列表可以有 1500+ 项，但实际挂载的控件只有视口内的格子加上
+    上下各 ``OVERSCAN_ROWS`` 行预取。滚动时把离开视口的卡片放回池子、
+    给新进入视口的槽位复用；搜索时重置滚动到顶部并按新结果重绑。
+    因为每次只触碰几十张卡片，加载与搜索都不再受结果总数影响。
+
+    页面不可见（例如测试里尚未 show）时退化为全部挂载，保持同步语义。
+    """
+
+    OVERSCAN_ROWS = 2
+
+    def __init__(self, flow: 'FlowGrid', parent=None) -> None:
+        super().__init__(parent if parent is not None else flow)
+        self._flow = flow
+        self._items: list = []
+        self._active: dict[int, IconCard] = {}
+        self._pool: list[IconCard] = []
+        self._range = (-1, -1)
+        self._scroll = None
+        self._bar = None
+        self._syncing = False
+        self._pending_sync = False
+        flow.viewportChanged.connect(self._on_viewport_changed)
+
+    def cards(self) -> list[IconCard]:
+        """当前已挂载的卡片（按槽位顺序）。"""
+        return [self._active[slot] for slot in sorted(self._active)]
+
+    def active_slots(self) -> tuple[int, ...]:
+        return tuple(sorted(self._active))
+
+    def widget_count(self) -> int:
+        """已创建的卡片总数（挂载中 + 池子里复用）。"""
+        return len(self._active) + len(self._pool)
+
+    def is_loading(self) -> bool:
+        return False
+
+    def cancel(self) -> None:
+        """清空待处理的同步请求（兼容旧调用）。"""
+        self._pending_sync = False
+        self._range = (-1, -1)
+
+    # ------------------------------------------------------------------ 对外
+    def show_items(self, data) -> None:
+        """显示 ``data`` 对应的图标卡片：重置到顶部并只挂载视口附近。"""
+        self._items = list(data)
+        self._range = (-1, -1)
+        self._flow.set_virtual_count(len(self._items))
+        self._hook_scroll()
+        if self._bar is not None and self._bar.value() != 0:
+            self._syncing = True
+            try:
+                self._bar.setValue(0)
+            finally:
+                self._syncing = False
+        self._sync_visible(force=True)
+
+    # ------------------------------------------------------------ 滚动容器接线
+    def _hook_scroll(self) -> None:
+        widget = self._flow.parentWidget()
+        area = None
+        while widget is not None:
+            if isinstance(widget, QScrollArea):
+                area = widget
+                break
+            widget = widget.parentWidget()
+        if area is self._scroll:
+            return
+        if self._bar is not None:
+            try:
+                self._bar.valueChanged.disconnect(self._on_scroll)
+                self._bar.rangeChanged.disconnect(self._on_scroll)
+            except (RuntimeError, TypeError):
+                pass
+        self._scroll = area
+        self._bar = area.verticalScrollBar() if area is not None else None
+        if self._bar is not None:
+            self._bar.valueChanged.connect(self._on_scroll)
+            self._bar.rangeChanged.connect(self._on_scroll)
+
+    def _on_viewport_changed(self) -> None:
+        self._hook_scroll()
+        self._sync_visible()
+
+    def _on_scroll(self, *_args) -> None:
+        self._sync_visible()
+
+    # ------------------------------------------------------------------ 内部
+    def _visible_range(self, count: int, cols: int) -> tuple[int, int]:
+        if count <= 0:
+            return 0, 0
+        if not self._flow.isVisible():
+            # 不可见：全部挂载，调用方立刻能拿到所有卡片。
+            return 0, count
+        if self._scroll is None:
+            flow_top = 0
+            view_top = 0
+            view_height = self._flow.height()
+        else:
+            flow_top = self._flow.mapTo(
+                self._scroll.widget(), QPoint(0, 0)).y()
+            view_top = self._bar.value()
+            view_height = self._scroll.viewport().height()
+        if view_height <= 0:
+            view_height = self._flow.height()
+        if view_height <= 0:
+            return 0, count
+        step = self._flow.SIZE + self._flow.GAP
+        rows = (count + cols - 1) // cols
+        first_row = (view_top - flow_top) // step
+        last_row = (view_top - flow_top + view_height - 1) // step
+        first_row = max(0, min(rows - 1, first_row))
+        last_row = max(first_row, min(rows - 1, last_row))
+        lo = max(0, (first_row - self.OVERSCAN_ROWS) * cols)
+        hi = min(count, (last_row + 1 + self.OVERSCAN_ROWS) * cols)
+        return lo, hi
+
+    def _sync_visible(self, force: bool = False) -> None:
+        if self._syncing:
+            self._pending_sync = True
+            return
+        self._syncing = True
+        try:
+            count = len(self._items)
+            lo, hi = self._visible_range(count, self._flow.columns())
+            if not force and (lo, hi) == self._range:
+                return
+            # 回收离开视口的卡片到池子（隐藏，保留控件）。
+            for slot in list(self._active):
+                if slot < lo or slot >= hi:
+                    card = self._active.pop(slot)
+                    self._flow.release_widget(card)
+                    self._pool.append(card)
+            # 挂载新进入视口的槽位；已有槽位在 force 时只更新数据。
+            for slot in range(lo, hi):
+                card = self._active.get(slot)
+                if card is None:
+                    card = self._pool.pop() if self._pool else IconCard()
+                    card.set_icon_data(self._items[slot])
+                    self._active[slot] = card
+                    self._flow.place_widget(card, slot)
+                elif force:
+                    card.set_icon_data(self._items[slot])
+            self._range = (lo, hi)
+        finally:
+            self._syncing = False
+        if self._pending_sync:
+            self._pending_sync = False
+            self._sync_visible()
 
 def assets(*path):
     path = os.path.join(CWD, 'assets', *path)
@@ -1260,15 +1738,19 @@ def assets(*path):
 def create_version_card(version):
     bubble_card_layout = QVBoxLayout()
     # 默认 QVBoxLayout 的四边 contentsMargins 是 9px，和 10px 的字差不多大；
-    # 压成紧凑的胶囊：左右 8、上下 4。
-    bubble_card_layout.setContentsMargins(8, 4, 8, 4)
+    # 压成紧凑的胶囊：左右 4、上下 0。
+    # 下2：对齐原有字体，视觉统一。
+    bubble_card_layout.setContentsMargins(4, 0, 4, 2)
     bubble_card_layout.setSpacing(0)
     bubble_text = QLabel(version)
-    bubble_text.setStyleSheet('font-size: 10px;')
+    uiml.set_style(bubble_text, 'DescriptionText')
 
     bubble_card_layout.addWidget(bubble_text)
     bubble_card = GalleryCard(bubble_card_layout)
-    bubble_card.set_theme({'dark_bg_default': '#141c30'})
+    bubble_card.set_theme({
+        'dark_bg_default': '#141c30', 'dark_border_default': '#141c30', 
+        'light_bg_default': '#bcc5cf', 'light_border_default': '#bcc5cf'})
+    bubble_card.RemoveShadow()
 
     return bubble_card
 
@@ -1278,27 +1760,27 @@ def _home_hero_layout():
     layout.setContentsMargins(36, 50, 0, 0)
     layout.setSpacing(4)
 
+    bubble_versions = bubble.__version__.split('-', maxsplit=1)
+    uiml_versions = uiml.__version__.split('-', maxsplit=1)
+
     bubble_version_layout = QHBoxLayout()
-    bubble_version = QLabel(f'Bubble UI {bubble.__version__.split('-')[0]}')
+    bubble_version = QLabel(f'Bubble UI {bubble_versions[0]}')
 
     # 添加
     bubble_version_layout.addWidget(bubble_version)
-    bubble_version_layout.addWidget(create_version_card(bubble.__version__.split('-')[1]))
+    bubble_version_layout.addWidget(create_version_card(bubble_versions[1]))
     bubble_version_layout.addStretch()
 
     uiml_version_layout = QHBoxLayout()
-    uiml_version = QLabel(f'UIML {uiml.__version__.split('-')[0]}')
+    uiml_version = QLabel(f'UIML {uiml_versions[0]}')
 
     # 添加
     uiml_version_layout.addWidget(uiml_version)
-    uiml_version_layout.addWidget(create_version_card(uiml.__version__.split('-')[1]))
+    uiml_version_layout.addWidget(create_version_card(uiml_versions[1]))
     uiml_version_layout.addStretch()
 
     text = QLabel('Bubble UI Gallery')
-
-    text.setStyleSheet('font-family: "Segoe UI"; font-size: 40px; font-weight: 600;')
-    bubble_version.setStyleSheet('font-family: "Segoe UI"; font-weight: 600;')
-    uiml_version.setStyleSheet('font-family: "Segoe UI"; font-weight: 600;')
+    uiml.set_style(text, 'TitleLargeText')
 
     layout.addLayout(bubble_version_layout)
     layout.addLayout(uiml_version_layout)
@@ -1316,6 +1798,42 @@ def _home_cards():
         LinkCard(icon, 'GitHub', '源码与版本记录。', external=True),
     ]
 
+def _iconography_layout():
+    layout = QVBoxLayout()
+    layout.setContentsMargins(36, 36, 36, 36)
+
+    title = QLabel('Iconography')
+    uiml.set_style(title, 'TitleText')
+    title.setContentsMargins(0, 0, 0, 36)
+
+    description = QLabel('The icons below use Segoe Fluent Icons on Windows 11 and Segoe MDL2 Assets on Windows 10.')
+    description.setContentsMargins(0, 0, 0, 18)
+
+    flow = FlowGrid()
+    # 卡片控件池：第 i 个槽位固定放在网格第 i 格。搜索结果变少时只隐藏
+    # 尾部卡片，变多时复用已有卡片并按需补建，不再每次把全部卡片销毁重建。
+    loader = _IconCardLoader(flow)
+    flow._icon_loader = loader
+
+    def load_cards(data):
+        loader.show_items(data)
+
+    def search_card(text):
+        load_cards(search.search(icon_data, text))
+
+    searcher = IconInput(left_placeholder='Search icons by name, code, or tags', right_placeholder='\uE71E')
+    searcher.setFixedWidth(400)
+    searcher.textChanged.connect(search_card)
+
+    load_cards(icon_data)
+
+    layout.addWidget(title)
+    layout.addWidget(description)
+    layout.addWidget(searcher)
+    layout.addWidget(flow)
+
+    return layout
+
 def _home_layout():
     # 0 边距：渐变图片要贴着内容页的左右边缘，占满整个父组件宽度。
     layout = QVBoxLayout()
@@ -1323,10 +1841,28 @@ def _home_layout():
     layout.setSpacing(0)
 
     layout.addWidget(_HomeBanner(_home_cards()))
-    layout.addWidget(QLabel('Hello'))
+
+    content = QVBoxLayout()
+    content.setContentsMargins(36, 36, 36, 36)
+    content.setSpacing(8)
+
+    helloText = QLabel('Hello, we are testing Bubble UI.')
+    uiml.set_style(helloText, 'BodyStrongText')
+
+    content.addWidget(helloText)
+    
+    layout.addLayout(content)
     layout.addStretch(0)
 
     return layout
+
+def change_theme(index):
+    if index == 0:
+        color_manager.follow_system()
+    elif index == 1:
+        color_manager.set_dark(True)
+    else:
+        color_manager.set_dark(False)
 
 def reload_githubicon(is_dark):
     global githubicon
@@ -1349,6 +1885,9 @@ i18n.add_from_json(langs)
 
 with open(assets('githubIcon.svg'), 'r', encoding='utf-8') as f:
     githubicon_raw = f.read()
+
+with open(assets('PagesData', 'fonticon', 'iconsData.json'), 'r', encoding='utf-8') as f:
+    icon_data = json.load(f)
 
 reload_githubicon(color_manager.is_dark())
 color_manager.theme_changed.connect(reload_githubicon)
