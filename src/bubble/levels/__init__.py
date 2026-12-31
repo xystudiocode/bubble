@@ -18,8 +18,6 @@ from .manager import (
     parse_defined_levels,
 )
 
-__version__ = "0.1.0"
-
 __all__ = [
     "LevelManager",
     "level_component",

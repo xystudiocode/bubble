@@ -405,9 +405,6 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
             if len(ui_content_list) > 1:
                 raise uiml.UIMLException('The component "bubble::MainWindow.content" must have zero or one child component')
 
-            # _widget = uiml.UIMLLayout(uiml.compile_ui(ui_content_list[0]))
-            # _widget.find_widget('navigation.debug_hello.myButton').setText('456')
-
             widget = uiml.UIMLLayout(uiml.compile_ui(ui_content_list[0])).show() # 测试用的，发布先关了
 
             if (ui_content_list[0]['type'] == 'bubble::NavigationView'): # 先判断类型是否是侧边栏，再选择是否合并进 titlebar

@@ -29,6 +29,8 @@ _GALLERY_DIR = str(Path(__file__).resolve().parent)
 if _GALLERY_DIR not in sys.path:
     sys.path.insert(0, _GALLERY_DIR)
 
+__version__ = '0.2.0'
+
 import search
 
 backdrop_config = backdrop.normalConfig
@@ -1768,7 +1770,8 @@ def _home_hero_layout():
 
     # 添加
     bubble_version_layout.addWidget(bubble_version)
-    bubble_version_layout.addWidget(create_version_card(bubble_versions[1]))
+    if len(bubble_versions) == 2:
+        bubble_version_layout.addWidget(create_version_card(bubble_versions[1]))
     bubble_version_layout.addStretch()
 
     uiml_version_layout = QHBoxLayout()
@@ -1776,7 +1779,8 @@ def _home_hero_layout():
 
     # 添加
     uiml_version_layout.addWidget(uiml_version)
-    uiml_version_layout.addWidget(create_version_card(uiml_versions[1]))
+    if len(uiml_versions) == 2:
+        uiml_version_layout.addWidget(create_version_card(uiml_versions[1]))
     uiml_version_layout.addStretch()
 
     text = QLabel('Bubble UI Gallery')
@@ -1809,12 +1813,6 @@ def _iconography_layout():
     description = QLabel('The icons below use Segoe Fluent Icons on Windows 11 and Segoe MDL2 Assets on Windows 10.')
     description.setContentsMargins(0, 0, 0, 18)
 
-    flow = FlowGrid()
-    # 卡片控件池：第 i 个槽位固定放在网格第 i 格。搜索结果变少时只隐藏
-    # 尾部卡片，变多时复用已有卡片并按需补建，不再每次把全部卡片销毁重建。
-    loader = _IconCardLoader(flow)
-    flow._icon_loader = loader
-
     def load_cards(data):
         loader.show_items(data)
 
@@ -1825,12 +1823,50 @@ def _iconography_layout():
     searcher.setFixedWidth(400)
     searcher.textChanged.connect(search_card)
 
+    flow_layout = QHBoxLayout()
+    flow_layout.setContentsMargins(0, 16, 4, 4) # 清除边距
+    flow_layout.setSpacing(0)
+
+    flow_card = GalleryCard(layout=flow_layout)
+
+    flow_card.set_theme({
+        'dark_bg_default': '#202020',
+        'dark_border_default': '#232323'
+    })
+
+    flow = FlowGrid()
+
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    scroll.setFrameShape(QScrollArea.NoFrame)
+    scroll.setWidget(flow)
+
+    # 不设 maximumHeight（或设很大的值）
+    scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+    # 卡片控件池：第 i 个槽位固定放在网格第 i 格。搜索结果变少时只隐藏
+    # 尾部卡片，变多时复用已有卡片并按需补建，不再每次把全部卡片销毁重建。
+    loader = _IconCardLoader(flow)
+    flow._icon_loader = loader
+
+    right_frame = QFrame() # 右侧布局
+    right_frame.setFixedWidth(333) # 固定大小
+    right_frame.setStyleSheet('background-color: #272727; border-left: 1px solid #323232')
+
+    right_layout = QVBoxLayout(right_frame)
+
+    flow_layout.addWidget(scroll, 0)
+    flow_layout.addWidget(right_frame)
+
     load_cards(icon_data)
 
     layout.addWidget(title)
     layout.addWidget(description)
     layout.addWidget(searcher)
-    layout.addWidget(flow)
+    layout.addSpacing(8)
+    layout.addWidget(flow_card)
+    layout.addStretch(0)
 
     return layout
 

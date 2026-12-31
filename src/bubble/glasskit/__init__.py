@@ -48,8 +48,6 @@ from .glass import (
     qcolor,
     rounded_path,
     GlassMainWindow,
-    GlassDialog,
-    GlassMenuBar,
     GlassPanel,
     GlassBackdrop
 )
@@ -121,8 +119,6 @@ __all__ = [
     "RUNTIME",
     "backdrop",
     "GlassMainWindow",
-    "GlassDialog",
-    "GlassMenuBar",
     "GlassPanel",
     "GlassBackdrop",
     "apply_glass_style"

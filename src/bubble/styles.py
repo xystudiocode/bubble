@@ -5,6 +5,14 @@ import json
 import re
 from enum import Enum
 from .QUI import *
+import warnings
+
+warnings.warn(
+    "bubble.styles is deprecated, and it will remove in bubble 1.0."
+    "We’re looking for a modern alternative, and windowTemplates will be added as a replacement in later versions.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 __all__ = ['StyleReplaceMode', 'StyleSheet', 'styles', 'indexes', 'maps', 'style_path']
 

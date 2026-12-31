@@ -18,7 +18,6 @@
             name='navigation'
             settingsLayout=load_layout(assets('uis', 'settingPage.uiml')).show()
             defaultSelection='home' 
-            titlebarInit='false'
         >
             <NavigateItem name='home' fonticon='&#xE80F;' lang_binds='navagtion.home' layout=_home_layout() />
             <NavigateItem name='debug_hello' fonticon='&#xEC7A;' text='hello' layout=assets('uis', 'helloPage.uiml') />
