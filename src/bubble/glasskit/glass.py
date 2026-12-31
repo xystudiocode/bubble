@@ -1338,3 +1338,142 @@ class GlassMainWindow(_GlassHostMixin, QMainWindow):
         backdrop = getattr(self, 'backdrop', None)
         if backdrop is not None and shiboken6.isValid(backdrop):
             backdrop.setGeometry(self.rect())
+
+
+
+class GlassMenuBar(_FrostStyleMixin, QMenuBar):
+    """QMenuBar that paints the sidebar material over a :class:`GlassMainWindow`.
+
+    A QMainWindow's menu bar is laid out outside the central widget, so the
+    bar cannot be a child of the backdrop.  Instead the bar paints the
+    backdrop's blurred source itself with :attr:`background_style`
+    (the ``sidebar`` item of ``backdrop.normal`` by default), keeping the
+    pixels continuous with the window glass while giving the bar its own brush::
+
+        window = GlassMainWindow()
+        window.setMenuBar(GlassMenuBar(window))
+
+    The material fields are QSS-able (``qproperty-frost*``) and a ``"thin"``
+    preset is available through ``GlassMenuBar[glassStyle="thin"]`` in the
+    theme style sheets (see :func:`apply_glass_style`).  Popup menus (``QMenu``)
+    keep their normal opaque style.
+    """
+
+    #: ``BackdropConfig`` item painted by the bar (sidebar variant by default).
+    default_item: str = "sidebar"
+
+    #: QSS-accessible material fields (``qproperty-frost*``).
+    (
+        frostTint, frostEnergyTint, frostOpacity, frostBlur, frostFrost,
+        frostNoise, frostSheen, frostSaturation, frostBrightness, frostBorder,
+        frostRadius, frostVignette,
+    ) = _frost_properties()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.background_style = self.background_style.copy()
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAutoFillBackground(False)
+        # A widget-local rule outranks the application style sheet, so an
+        # opaque ``QMenuBar { background-color: ... }`` there is neutralised
+        # while the ::item rules keep working.
+        self.setStyleSheet('QMenuBar { background: transparent; }')
+        self._transparency = shared_transparency_watcher()
+        self._transparency.transparencyChanged.connect(self._on_transparency_changed)
+        self._watched_host: QWidget | None = None
+        self._watch_host(self.parentWidget())
+
+    def _on_transparency_changed(self, _enabled: bool) -> None:
+        self.update()
+
+    # -- host tracking ----------------------------------------------------
+    def _watch_host(self, host: QWidget | None) -> None:
+        """Re-sample the wallpaper when the host window moves/resizes."""
+        if host is self._watched_host:
+            return
+        old = self._watched_host
+        if old is not None and shiboken6.isValid(old):
+            try:
+                old.removeEventFilter(self)
+            except RuntimeError:
+                pass
+        self._watched_host = host
+        if host is not None:
+            host.installEventFilter(self)
+
+    def event(self, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.ParentChange:
+            self._watch_host(self.parentWidget())
+        return super().event(event)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is self._watched_host and event.type() in (
+            QEvent.Type.Move, QEvent.Type.Resize
+        ):
+            self.update()
+        return super().eventFilter(obj, event)
+
+    # -- painting ---------------------------------------------------------
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        style = self.background_style
+        backdrop = self._backdrop()
+        if backdrop is None:
+            if self._transparency.enabled:
+                # No glass window behind us: paint the brush over whatever is
+                # already there (best effort, e.g. a plain QMainWindow).
+                paint_frost_overlay(painter, QRectF(self.rect()), style,
+                                    radius=0, border=False)
+            else:
+                painter.fillRect(self.rect(), opaque_tint(style))
+        elif backdrop.energy.active:
+            painter.fillRect(self.rect(), opaque_tint(style))
+        else:
+            global_rect = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
+            backdrop.paint_material(painter, QRectF(self.rect()), global_rect, style)
+        painter.end()
+        super().paintEvent(event)
+
+    def _backdrop(self) -> "GlassBackdrop | None":
+        parent = self.parentWidget()
+        backdrop = getattr(parent, 'backdrop', None) if parent is not None else None
+        if backdrop is not None and shiboken6.isValid(backdrop):
+            return backdrop
+        return None
+
+
+class GlassDialog(_GlassHostMixin, QDialog):
+    """QDialog whose whole client area is glass.
+
+    The backdrop fills the dialog edge to edge; application content is inset
+    by :attr:`CONTENT_MARGIN` and separated by :attr:`CONTENT_SPACING`.
+    """
+
+    #: Padding between the dialog edge and its content.
+    CONTENT_MARGIN = 12
+    #: Spacing between content widgets.
+    CONTENT_SPACING = 8
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._attach_backdrop())
+        margin = self.CONTENT_MARGIN
+        self.content_layout.setContentsMargins(margin, margin, margin, margin)
+        self.content_layout.setSpacing(self.CONTENT_SPACING)
+
+    def setLayout(self, layout) -> None:  # noqa: N802
+        """Mount an application layout on the glass content area.
+
+        The dialog owns the outer padding, so the mounted layout loses its own
+        margins (they would otherwise add up to more than ``CONTENT_MARGIN``)
+        and uses ``CONTENT_SPACING`` between its widgets.
+        """
+        if layout is None or layout is QWidget.layout(self):
+            return
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(self.CONTENT_SPACING)
+        self.content_layout.addLayout(layout)

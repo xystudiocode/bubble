@@ -49,7 +49,9 @@ from .glass import (
     rounded_path,
     GlassMainWindow,
     GlassPanel,
-    GlassBackdrop
+    GlassBackdrop,
+    GlassDialog,
+    GlassMenuBar,
 )
 from .gpu import GpuBackdrop, GpuSurface
 from .imaging import (
@@ -121,5 +123,7 @@ __all__ = [
     "GlassMainWindow",
     "GlassPanel",
     "GlassBackdrop",
-    "apply_glass_style"
+    "apply_glass_style",
+    "GlassDialog",
+    "GlassMenuBar",
 ]

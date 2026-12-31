@@ -4,9 +4,13 @@ from .icon import FontIcon
 from dataclasses import dataclass
 from uiml import set_style
 import math
+from deprecated import deprecated
 
-__all__ = ['VScrollArea', 'HScrollArea', 'UnitInputLayout', 'ToggleSwitch', 'DevFlagCard', 'IconInput']
+__all__ = ['UnitInputLayout', 'ToggleSwitch', 'DevFlagCard', 'IconInput', 'FlowGrid', 'EllipsisLabel']
 
+@deprecated(
+    "Please set Scrool Bar Manually.",
+    version="1.0")
 class VScrollArea(QScrollArea):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -14,6 +18,9 @@ class VScrollArea(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # 始终禁用水平滚动条
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)     # 按需显示垂直滚动条
 
+@deprecated(
+    "Please set Scrool Bar Manually.",
+    version="1.0")
 class HScrollArea(QScrollArea):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1411,3 +1418,234 @@ class IconInput(QLineEdit):
             self._left_placeholder, Qt.ElideRight, float(rect.width())
         )
         painter.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter, text)
+
+class EllipsisLabel(QLabel):
+    def __init__(self, text="", parent=None):
+        super().__init__(parent)
+        self._text = text
+        self.setText(text)
+
+    def setText(self, text):
+        self._text = text
+        self._update_text()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_text()
+
+    def _update_text(self):
+        metrics = QFontMetrics(self.font())
+        # 根据当前宽度计算省略后的文本，ElideRight 表示在右侧加 "..."
+        elided = metrics.elidedText(self._text, Qt.ElideRight, self.width())
+        super().setText(elided)
+
+class FlowGrid(QWidget):
+    """宽度变化时自动重算列数的网格容器（手动定位格子，不依赖 QGridLayout）。
+
+    两种用法：
+
+    * 普通模式：``add_widgets()`` / ``set_visible_count()`` 管理实际存在
+      的控件；隐藏的尾部格子不占高度，宽度变化时只重算位置。
+    * 虚拟模式：``set_virtual_count(n)`` 设置逻辑格子总数，由调用方用
+      ``place_widget()`` / ``release_widget()`` 只挂载可视区域的少量
+      控件；高度仍按 ``n`` 个格子计算，滚动范围正确。
+
+    手动 ``setGeometry`` 比 QGridLayout 逐项重排 1500+ 子控件便宜得多，
+    也是虚拟模式能把任意槽位直接定位到网格坐标的前提。
+    """
+
+    columnsChanged = Signal(int)
+    viewportChanged = Signal()
+    SIZE = 96
+    GAP = 8
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._columns = 0
+        self._visible_count = 0
+        self._logical_count = 0
+        self._virtual = False
+        self._items: list[QWidget] = []
+        self._slot_widgets: dict[int, QWidget] = {}
+
+    # ---------- 普通模式 ----------
+    def add_widget(self, widget: QWidget) -> None:
+        """加入单个格子（兼容旧调用；批量加入请用 :meth:`add_widgets`）。"""
+        self.add_widgets([widget])
+
+    def add_widgets(self, widgets) -> None:
+        """一次加入多个格子：只做一次几何更新 / 信号发射。"""
+        widgets = list(widgets)
+        if not widgets:
+            return
+        cols = self._columns or self._columns_for(self.width())
+        self._columns = cols
+        old_count = len(self._items)
+        old_visible = self._visible_count
+        self.setUpdatesEnabled(False)
+        try:
+            for widget in widgets:
+                widget.setParent(self)
+                widget.setFixedSize(self.SIZE, self.SIZE)
+                self._items.append(widget)
+                self._place(widget, len(self._items) - 1)
+            # 之前被 set_visible_count 隐藏的旧格子重新显示，保持「前 N 个
+            # 可见」的不变量。
+            for widget in self._items[old_visible:old_count]:
+                widget.show()
+            for widget in widgets:
+                widget.show()
+            self._visible_count = len(self._items)
+            self._logical_count = len(self._items)
+        finally:
+            self.setUpdatesEnabled(True)
+        self.updateGeometry()          # 通知 QScrollArea 更新滚动范围
+        self.columnsChanged.emit(cols)
+
+    def set_visible_count(self, count: int) -> None:
+        """只显示前 ``count`` 个格子（其余隐藏，数据与控件保留复用）。"""
+        count = max(0, min(int(count), len(self._items)))
+        if count == self._visible_count:
+            return
+        old = self._visible_count
+        self._visible_count = count
+        self.setUpdatesEnabled(False)
+        try:
+            # 只有可见边界之间的格子换了状态，不必碰其余卡片。
+            for index in range(min(old, count), max(old, count)):
+                self._items[index].setVisible(index < count)
+        finally:
+            self.setUpdatesEnabled(True)
+        self.updateGeometry()
+
+    def item_count(self) -> int:
+        """逻辑格子总数（虚拟模式 = 结果总数）。"""
+        return self._logical_count if self._virtual else len(self._items)
+
+    def visible_count(self) -> int:
+        """当前实际挂载 / 可见的控件数。"""
+        return len(self._slot_widgets) if self._virtual else self._visible_count
+
+    def mounted_count(self) -> int:
+        return len(self._slot_widgets) if self._virtual else self._visible_count
+
+    def items(self) -> list[QWidget]:
+        if self._virtual:
+            return [self._slot_widgets[i] for i in sorted(self._slot_widgets)]
+        return list(self._items)
+
+    # ---------- 虚拟模式 ----------
+    def set_virtual_count(self, count: int) -> None:
+        """设置逻辑格子总数（虚拟模式）；不创建任何控件。"""
+        count = max(0, int(count))
+        self._virtual = True
+        if count == self._logical_count:
+            return
+        self._logical_count = count
+        self.updateGeometry()
+
+    def place_widget(self, widget: QWidget, index: int) -> None:
+        """把控件挂到第 ``index`` 个逻辑槽位（虚拟模式）。"""
+        self._virtual = True
+        old_slot = None
+        for slot, placed in self._slot_widgets.items():
+            if placed is widget:
+                old_slot = slot
+                break
+        if old_slot is not None and old_slot != index:
+            del self._slot_widgets[old_slot]
+        self._slot_widgets[index] = widget
+        if widget.parentWidget() is not self:
+            widget.setParent(self)
+        widget.setFixedSize(self.SIZE, self.SIZE)
+        cols = self._columns or self._columns_for(self.width())
+        self._columns = cols
+        widget.setGeometry(*self._slot_geometry(index, cols))
+        if not widget.isVisible():
+            widget.show()
+
+    def release_widget(self, widget: QWidget) -> None:
+        """把控件从槽位摘下并隐藏（保留 parent，供后续复用）。"""
+        for slot, placed in list(self._slot_widgets.items()):
+            if placed is widget:
+                del self._slot_widgets[slot]
+                break
+        # 即使父控件当前不可见也要显式 hide：否则它会保持“待显示”状态，
+        # 父控件稍后 show 时又重新冒出来。
+        widget.hide()
+
+    # ---------- 几何 ----------
+    def _columns_for(self, width: int) -> int:
+        # n 列需要 n*96 + (n-1)*8 <= width  =>  n <= (width + 8) / 104
+        return max(1, (width + self.GAP) // (self.SIZE + self.GAP))
+
+    def columns(self) -> int:
+        return self._columns or self._columns_for(self.width())
+
+    def _slot_geometry(self, index: int, cols: int) -> tuple[int, int, int, int]:
+        step = self.SIZE + self.GAP
+        return ((index % cols) * step, (index // cols) * step,
+                self.SIZE, self.SIZE)
+
+    def _place(self, widget: QWidget, index: int) -> None:
+        x, y, w, h = self._slot_geometry(index, self._columns or 1)
+        widget.setGeometry(x, y, w, h)
+
+    def _height_count(self) -> int:
+        return self._logical_count if self._virtual else self._visible_count
+
+    def _content_height(self, count: int) -> int:
+        if count <= 0:
+            return 0
+        cols = self.columns()
+        rows = (count + cols - 1) // cols
+        return rows * self.SIZE + (rows - 1) * self.GAP
+
+    def minimumSizeHint(self) -> QSize:
+        # 宽度不设下限，让 QScrollArea 能随视口缩窄并触发重新排布；
+        # 高度按（逻辑 / 可见）格子数计算，滚动范围始终正确。
+        return QSize(0, self._content_height(self._height_count()))
+
+    def sizeHint(self) -> QSize:
+        cols = self.columns()
+        return QSize(cols * self.SIZE + (cols - 1) * self.GAP,
+                     self._content_height(self._height_count()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        cols = self._columns_for(self.width())
+        changed = cols != self._columns
+        self._columns = cols
+        if changed:
+            self._reposition_all()
+            self.columnsChanged.emit(cols)
+        self.updateGeometry()
+        self.viewportChanged.emit()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.viewportChanged.emit()
+
+    def _reposition_all(self) -> None:
+        if self._virtual:
+            for index, widget in self._slot_widgets.items():
+                widget.setGeometry(*self._slot_geometry(index, self._columns))
+        else:
+            for index, widget in enumerate(self._items[:self._visible_count]):
+                widget.setGeometry(*self._slot_geometry(index, self._columns))
+
+    def clear(self) -> None:
+        """移除并销毁所有格子（普通模式与虚拟模式都适用）。"""
+        widgets = (list(self._slot_widgets.values()) if self._virtual
+                   else list(self._items))
+        for widget in widgets:
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+        self._slot_widgets.clear()
+        self._items.clear()
+        self._columns = 0           # 复位，后续 resize/add 会重新计算
+        self._visible_count = 0
+        self._logical_count = 0
+        self._virtual = False
+        self.updateGeometry()       # 通知 QScrollArea 收缩滚动范围

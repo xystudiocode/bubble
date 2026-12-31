@@ -23,20 +23,16 @@ from .QUI import *
 
 __all__ = [
     'DEFAULT_ACCENT', 'WHITE_TEXT', 'BLACK_TEXT', 'DISABLED_ALPHA',
-    'change_color_light', 'ColorPalette', 'ColorModeManager',
+    'change_color_light', 'color_to_hex', 'color_to_rgba', 'ColorModeManager',
+    'windows_is_dark', 'windows_accent_color'
 ]
 
-#: 浅色模式主题色；深色模式由它提亮 20% 得到。
-DEFAULT_ACCENT = '#7046DC'
+DEFAULT_ACCENT = '#7046DC' #: 浅色模式主题色；深色模式由它提亮 20% 得到。
+WHITE_TEXT = '#f0f0f0' #: 字色。
+BLACK_TEXT = '#1a1a1a' #: 字色。
+DISABLED_ALPHA = 0x99 #: 禁用态的透明度（0x99，即 60%）。
 
-#: “白 / 黑”字色。
-WHITE_TEXT = '#f0f0f0'
-BLACK_TEXT = '#1a1a1a'
-
-#: 禁用态的透明度（0x99，即 60%）。
-DISABLED_ALPHA = 0x99
-
-# 主题 qss 在 app 样式表中的标记，refresh() 用它做幂等替换。
+# 主题 qss 在 app 样式表中的标记，refresh() 用它做替换。
 _QSS_BEGIN = '/* bubble ColorModeManager begin */'
 _QSS_END = '/* bubble ColorModeManager end */'
 _QSS_BLOCK_RE = re.compile(
@@ -54,7 +50,6 @@ _DARK_WINDOW = '#202020'
 _DARK_BASE = '#272727'
 _DARK_ALTERNATE_BASE = '#2D2D2D'
 _DARK_BUTTON = '#333333'
-
 
 def change_color_light(color: str | QColor, lighter: float) -> QColor:
     """调亮 / 调暗颜色。
@@ -93,15 +88,11 @@ def change_color_light(color: str | QColor, lighter: float) -> QColor:
 
     return QColor.fromRgbF(red, green, blue, source.alphaF())
 
-
-def _as_hex(color: QColor) -> str:
+def color_to_hex(color: QColor) -> str:
     return color.name(QColor.HexRgb).lower()
-
-
-def _rgba(color: QColor) -> str:
+def color_to_rgba(color: QColor) -> str:
     return f'rgba({color.red()}, {color.green()}, {color.blue()}, {color.alpha()})'
-
-def _to_rgba(color: QColor, alpha: int = DISABLED_ALPHA) -> str:
+def _rgba_value_alpha(color: QColor, alpha: int = DISABLED_ALPHA) -> str:
     return f'rgba({color.red()}, {color.green()}, {color.blue()}, {int(alpha)})'
 
 def _normalize_accent(color: str | QColor) -> str:
@@ -117,10 +108,9 @@ def _normalize_accent(color: str | QColor) -> str:
     value = QColor(text)
     if not value.isValid():
         raise ValueError(f'Invalid theme color: {color!r}')
-    return _as_hex(value)
+    return color_to_hex(value)
 
-
-def _windows_is_dark() -> bool | None:
+def windows_is_dark() -> bool | None:
     """读取 Windows 应用模式；非 Windows 或读取失败返回 ``None``。"""
     try:
         import winreg
@@ -137,8 +127,7 @@ def _windows_is_dark() -> bool | None:
         return None
     return int(value) == 0
 
-
-def _windows_accent_color() -> QColor | None:
+def windows_accent_color() -> QColor | None:
     """读取 Windows 主题色；非 Windows 或读取失败返回 ``None``。
 
     ``AccentColor`` 使用 ``0xAABBGGRR`` 字节序，``ColorizationColor``
@@ -177,7 +166,6 @@ def _windows_accent_color() -> QColor | None:
             color.setAlpha(255)
             return color
     return None
-
 
 @dataclass(frozen=True)
 class ColorPalette:
@@ -268,7 +256,7 @@ class ColorModeManager(QObject):
         self._applying_palette = False
 
         self._light_accent = base
-        self._dark_accent = _as_hex(change_color_light(base, 0.27))
+        self._dark_accent = color_to_hex(change_color_light(base, 0.27))
         self._system_dark = self._query_dark()
         self._dark = self._system_dark
 
@@ -295,7 +283,7 @@ class ColorModeManager(QObject):
     @classmethod
     def _query_dark(cls) -> bool:
         # Windows 的“应用模式”以注册表为准；其他平台再看 Qt 的 colorScheme。
-        registry = _windows_is_dark()
+        registry = windows_is_dark()
         if registry is not None:
             return registry
 
@@ -406,7 +394,7 @@ class ColorModeManager(QObject):
         """
         base = _normalize_accent(accent_color)
         self._light_accent = base
-        self._dark_accent = _as_hex(change_color_light(base, 0.27))
+        self._dark_accent = color_to_hex(change_color_light(base, 0.27))
         self.refresh()
         self.accent_changed.emit(base)
 
@@ -416,7 +404,7 @@ class ColorModeManager(QObject):
         Windows 主题色读取失败（非 Windows、注册表不可用等）时回退到
         :data:`DEFAULT_ACCENT`。返回实际使用的颜色。
         """
-        color = _windows_accent_color()
+        color = windows_accent_color()
         if color is None:
             color = QColor(DEFAULT_ACCENT)
         self.set_accent(color.name(QColor.HexRgb))
@@ -447,7 +435,7 @@ class ColorModeManager(QObject):
             off_hover_track   = QColor('#2a2a2a')
             off_pressed_track = QColor('#303030')
 
-            # change_color_light 本就返回 QColor，无需再 _as_hex
+            # change_color_light 本就返回 QColor，无需再 color_to_hex
             accent_bg            = change_color_light(accent, 0.05)
             accent_border        = change_color_light(accent, 0.15)
             accent_darker_border = change_color_light(accent, 0.07)
@@ -623,48 +611,48 @@ class ColorModeManager(QObject):
     def stylesheet(self) -> str:
         """返回当前主题对应的 qss 片段（带起止标记）。"""
         palette = self.palette()
-        accent = _as_hex(palette.accent_base)
-        accent_hover = _as_hex(palette.accent_hover)
-        accent_pressed = _as_hex(palette.accent_pressed)
-        accent_foreground = _as_hex(palette.accent_foreground)
-        accent_inverse = _as_hex(palette.accent_inverse_foreground)
-        accent_disabled = _rgba(palette.accent_disabled)
-        accent_disabled_foreground = _to_rgba(palette.accent_foreground)
-        accent_disabled_inverse = _to_rgba(palette.accent_inverse_foreground)
+        accent = color_to_hex(palette.accent_base)
+        accent_hover = color_to_hex(palette.accent_hover)
+        accent_pressed = color_to_hex(palette.accent_pressed)
+        accent_foreground = color_to_hex(palette.accent_foreground)
+        accent_inverse = color_to_hex(palette.accent_inverse_foreground)
+        accent_disabled = color_to_rgba(palette.accent_disabled)
+        accent_disabled_foreground = _rgba_value_alpha(palette.accent_foreground)
+        accent_disabled_inverse = _rgba_value_alpha(palette.accent_inverse_foreground)
 
         # hex 类
-        accent_bg             = _as_hex(palette.accent_bg)
-        accent_border         = _as_hex(palette.accent_border)
-        accent_darker_border  = _as_hex(palette.accent_darker_border)   # 注意: palette 里叫 darker
+        accent_bg             = color_to_hex(palette.accent_bg)
+        accent_border         = color_to_hex(palette.accent_border)
+        accent_darker_border  = color_to_hex(palette.accent_darker_border)   # 注意: palette 里叫 darker
 
-        base_color            = _as_hex(palette.base_window)            # base_color ← base_window
-        default               = _as_hex(palette.base_bg)
-        default_hover         = _as_hex(palette.base_bg_hover)
-        default_pressed       = _as_hex(palette.base_bg_pressed)
-        default_disabled      = _as_hex(palette.base_bg_disabled)
-        default_border        = _as_hex(palette.base_bg_border)
-        default_darker_border = _as_hex(palette.base_bg_darker_border)
-        default_lighter_border= _as_hex(palette.base_bg_lighter_border)
+        base_color            = color_to_hex(palette.base_window)            # base_color ← base_window
+        default               = color_to_hex(palette.base_bg)
+        default_hover         = color_to_hex(palette.base_bg_hover)
+        default_pressed       = color_to_hex(palette.base_bg_pressed)
+        default_disabled      = color_to_hex(palette.base_bg_disabled)
+        default_border        = color_to_hex(palette.base_bg_border)
+        default_darker_border = color_to_hex(palette.base_bg_darker_border)
+        default_lighter_border= color_to_hex(palette.base_bg_lighter_border)
 
-        selected              = _as_hex(palette.select_bg)
-        selected_hover        = _as_hex(palette.select_bg_hover)
-        selected_pressed      = _as_hex(palette.select_bg_pressed)
+        selected              = color_to_hex(palette.select_bg)
+        selected_hover        = color_to_hex(palette.select_bg_hover)
+        selected_pressed      = color_to_hex(palette.select_bg_pressed)
 
-        off_track             = _as_hex(palette.toggle_off_track)
-        off_border            = _as_hex(palette.toggle_off_border)
-        off_thumb             = _as_hex(palette.toggle_off_thumb)
-        off_hover_track       = _as_hex(palette.toggle_off_hover)
-        off_pressed_track     = _as_hex(palette.toggle_off_pressed)
+        off_track             = color_to_hex(palette.toggle_off_track)
+        off_border            = color_to_hex(palette.toggle_off_border)
+        off_thumb             = color_to_hex(palette.toggle_off_thumb)
+        off_hover_track       = color_to_hex(palette.toggle_off_hover)
+        off_pressed_track     = color_to_hex(palette.toggle_off_pressed)
 
         # rgba 类（这两个原本就是 rgba() 字符串，带 alpha）
-        no_bg_hover           = _rgba(palette.no_bg_hover)
-        no_bg_pressed         = _rgba(palette.no_bg_pressed)
+        no_bg_hover           = color_to_rgba(palette.no_bg_hover)
+        no_bg_pressed         = color_to_rgba(palette.no_bg_pressed)
 
-        description = _as_hex(palette.description_text_color)
+        description = color_to_hex(palette.description_text_color)
 
-        off_disabled_track = _rgba(QColor(off_track))
-        off_disabled_border = _rgba(QColor(off_border))
-        off_disabled_thumb = _rgba(QColor(off_thumb))
+        off_disabled_track = color_to_rgba(QColor(off_track))
+        off_disabled_border = color_to_rgba(QColor(off_border))
+        off_disabled_thumb = color_to_rgba(QColor(off_thumb))
 
         mode = 'dark' if self._dark else 'light'
 
@@ -824,8 +812,8 @@ NavigationView {{
     qproperty-pressedBg: {selected_hover};
     qproperty-textColor: {accent_foreground};
     qproperty-pressedText: {accent_disabled_foreground};
-    qproperty-separatorColor: {_to_rgba(QColor(accent_foreground), 0x66)};
-    qproperty-dividerColor: {_to_rgba(QColor(accent_foreground), 0x33)};
+    qproperty-separatorColor: {_rgba_value_alpha(QColor(accent_foreground), 0x66)};
+    qproperty-dividerColor: {_rgba_value_alpha(QColor(accent_foreground), 0x33)};
     qproperty-indicatorColor: {accent};
     qproperty-indicatorWidth: 2;
     qproperty-indicatorHeight: 16;
@@ -854,7 +842,7 @@ HoverToolTip {{
 }}
 
 _CapsuleScrollBar {{
-    qproperty-barColor: {_to_rgba(QColor(accent_foreground), 0x66)};
+    qproperty-barColor: {_rgba_value_alpha(QColor(accent_foreground), 0x66)};
 }}
 
 QLineEdit {{

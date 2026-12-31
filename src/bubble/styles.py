@@ -9,7 +9,7 @@ import warnings
 
 warnings.warn(
     "bubble.styles is deprecated, and it will remove in bubble 1.0."
-    "We’re looking for a modern alternative, and windowTemplates will be added as a replacement in later versions.",
+    "New version will add at the next version in `bubble.color_manager`.",
     DeprecationWarning,
     stacklevel=2,
 )

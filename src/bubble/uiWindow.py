@@ -6,7 +6,7 @@ import warnings
 
 warnings.warn(
     "bubble.uiWindows is deprecated, and it will remove in bubble 1.0."
-    "We’re looking for a modern alternative, and windowTemplates will be added as a replacement in later versions.",
+    "We’re looking for a modern alternative.",
     DeprecationWarning,
     stacklevel=2,
 )
