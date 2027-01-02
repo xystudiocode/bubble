@@ -330,3 +330,6 @@ docs/*
 codeIndex.md
 
 gallery/header/
+*.build
+*.dist
+ControlsIcon.dev/

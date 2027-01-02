@@ -17,6 +17,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QPainter
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
+
 class GpuSurface(QOpenGLWidget):
     """A full-window GL surface that delegates painting to a callback."""
 

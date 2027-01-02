@@ -14,13 +14,15 @@
 
 import sys
 
-from bubble.QUI import *
+from PySide6.QtWidgets import (
+    QApplication
+)
+
 from bubble.color_manager import ColorModeManager
 from bubble.navigate import (
     apply_glass_theme,
     TitleBarWindow,
 )
-
 
 class DemoWindow(TitleBarWindow):
     """自定义标题栏 + 窗口级玻璃：整窗接入 ColorModeManager。"""

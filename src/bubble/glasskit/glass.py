@@ -8,131 +8,56 @@ underneath it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import fields, replace
 from typing import Protocol
 
 import shiboken6
 
-from PySide6.QtCore import *
-from PySide6.QtGui import *
-from PySide6.QtWidgets import *
+from PySide6.QtCore import (
+    QEvent,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QSizeF,
+    Qt,
+    QTimer,
+)
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QImage,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+)
+from PySide6.QtWidgets import (
+    QMainWindow,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
+from .config import CAPTURE_SCALE, RUNTIME, backdrop
+from .energy import EnergyModeController
+from .gpu import GpuSurface
 from .imaging import (
     DesktopSource,
     WallpaperSource,
+    blur_qimage,
     exclude_window_from_capture,
-    blur_qimage, 
-    noise_texture
+    noise_texture,
 )
-
-from .energy import EnergyModeController
+from .settings import FrostStyle, GlassRuntimeSettings
 from .transparency import (
     TransparencyEffectsWatcher,
     shared_transparency_watcher,
 )
 
-from dataclasses import fields, replace
-from .config import CAPTURE_SCALE, RUNTIME, backdrop
-
-from .settings import GlassRuntimeSettings, FrostStyle
-
 _CONFIG_FIELDS = tuple(field.name for field in fields(GlassRuntimeSettings))
-
-
-# ===========================================================================
-# FrostStyle <-> QSS bridge
-# ===========================================================================
-# Every field of :class:`FrostStyle` is exposed as a Qt property on the glass
-# painting widgets, so the built-in materials can be tuned from a style sheet::
-#
-#     GlassBackdrop {
-#         qproperty-frostTint: #303030;
-#         qproperty-frostEnergyTint: #202020;   # 节能模式（不透明）颜色
-#         qproperty-frostOpacity: 80;
-#         qproperty-frostBlur: 32;
-#     }
-#     GlassMenuBar[glassStyle="thin"] {
-#         qproperty-frostOpacity: 30;
-#     }
-#
-# The materials come from the ``backdrop`` registry (``glasskit.config``); the
-# theme style sheets may override them per widget, which makes QSS the effective
-# source at runtime while Python keeps working defaults (useful for the
-# standalone library).
-_FROST_QSS_FIELDS: tuple[tuple[str, type], ...] = (
-    ("tint", QColor),
-    ("energy_tint", QColor),
-    ("opacity", int),
-    ("blur", int),
-    ("frost", int),
-    ("noise", int),
-    ("sheen", int),
-    ("saturation", int),
-    ("brightness", int),
-    ("border", int),
-    ("radius", int),
-    ("vignette", int),
-)
-
-_FROST_INT_RANGES = {
-    "opacity": (0, 100),
-    "blur": (0, 200),
-    "frost": (0, 100),
-    "noise": (0, 100),
-    "sheen": (0, 100),
-    "saturation": (0, 300),
-    "brightness": (0, 300),
-    "border": (0, 100),
-    "radius": (0, 100),
-    "vignette": (0, 100),
-}
-
-_FROST_FIELD_NAMES = frozenset(name for name, _ in _FROST_QSS_FIELDS)
-
-
-def _coerce_frost_value(field: str, value):
-    if field == "tint":
-        color = value if isinstance(value, QColor) else QColor(str(value))
-        return color.name() if color.isValid() else "#000000"
-    if field == "energy_tint":
-        # ``energy_tint`` may be cleared at any time: an empty string (QSS
-        # ``qproperty-frostEnergyTint: ;``), ``none`` / ``transparent`` or a
-        # null QColor mean "follow tint" instead of an invalid black colour.
-        if value is None:
-            return None
-        if isinstance(value, QColor):
-            if not value.isValid() or value.alpha() == 0:
-                return None
-            return value.name()
-        text = str(value).strip()
-        if not text or text.lower() in ("none", "transparent"):
-            return None
-        color = QColor(text)
-        return color.name() if color.isValid() else None
-    number = int(value)
-    low, high = _FROST_INT_RANGES.get(field, (0, 300))
-    return max(low, min(high, number))
-
-
-def _frost_property(field: str, qtype: type):
-    def getter(self):
-        style = self.background_style
-        if qtype is QColor:
-            # ``energy_tint`` reports the effective colour: the property is
-            # always a valid QColor, even while the field is "follow tint".
-            value = style.energy_color if field == "energy_tint" else getattr(style, field)
-            return QColor(value)
-        return getattr(style, field)
-
-    def setter(self, value):
-        self.set_frost_style(**{field: value})
-
-    return Property(qtype, getter, setter)
-
-
-def _frost_properties():
-    """Q_PROPERTY descriptors for the FrostStyle fields (assigned in class bodies)."""
-    return tuple(_frost_property(field, qtype) for field, qtype in _FROST_QSS_FIELDS)
 
 
 class _FrostStyleMixin:
@@ -161,30 +86,6 @@ class _FrostStyleMixin:
     @background_style.setter
     def background_style(self, style: "FrostStyle | None") -> None:
         self._background_style = style
-
-    def set_frost_style(self, **fields) -> None:
-        """Override individual material fields (used by ``qproperty-frost*``)."""
-        unknown = set(fields) - _FROST_FIELD_NAMES
-        if unknown:
-            raise TypeError("Unknown FrostStyle:" + ", ".join(sorted(unknown)))
-        updates = {name: _coerce_frost_value(name, value) for name, value in fields.items()}
-        self.background_style = replace(self.background_style, **updates)
-        self.update()
-
-
-def apply_glass_style(widget: QWidget, preset: str) -> None:
-    """Switch a glass widget to a QSS preset variant such as ``"thin"``.
-
-    The theme style sheets provide ``GlassBackdrop[glassStyle="thin"]`` /
-    ``GlassMenuBar[glassStyle="thin"]`` blocks; this helper sets the dynamic
-    property and re-polishes the widget so the block takes effect.
-    """
-    widget.setProperty("glassStyle", str(preset))
-    style = widget.style()
-    style.unpolish(widget)
-    style.polish(widget)
-    widget.update()
-
 
 def qcolor(value: str | QColor, alpha: int | None = None) -> QColor:
     """Return a QColor from a CSS string or another QColor."""
@@ -571,9 +472,9 @@ class BlurredGlassPanel(QWidget):
         rect = QRectF(self.rect())
         path = rounded_path(rect, radius)
         if not self._transparency.enabled:
-            # Windows transparency effects are off: no glass, no blur.  Keep
-            # the pane opaque with the material's energy colour so it still
-            # reads as a panel instead of disappearing.
+            # System glass is disabled (transparency effects off or Energy
+            # Saver active): no glass, no blur.  Keep the pane opaque with the
+            # material's energy colour so it still reads as a panel.
             painter.setClipPath(path)
             painter.fillRect(rect, opaque_tint(self.style))
             painter.end()
@@ -581,11 +482,8 @@ class BlurredGlassPanel(QWidget):
 
         self._build_backdrop()
 
-        # A soft dark edge inside the pane gives it weight without requiring a
-        # QGraphicsEffect (which would blur the glass content too).
         painter.save()
         painter.setClipPath(path)
-        painter.fillRect(rect, QColor(10, 10, 10, 160))
         if self._blurred is not None:
             painter.drawImage(self._blurred_pos, self._blurred)
         painter.restore()
@@ -604,25 +502,21 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
 
     ``host`` is the top-level window that owns everything window-level: drag
     and double-click gestures are forwarded to it, capture exclusion applies to
-    its native handle, and its activation events drive
-    ``auto_energy_on_focus_loss``.  Keep the backdrop at the same client-area
-    geometry as the host (as all hosts below do) so the transition snapshots
-    stay aligned.
+    its native handle, and activation events drive the automatic focus-loss
+    energy saving.  Keep the backdrop at the same client-area geometry as the
+    host (as all hosts below do) so the transition snapshots stay aligned.
 
-    Windows' *Transparency effects* switch is followed live.  While it is off,
-    the backdrop is forced into the opaque energy-saving configuration no
-    matter what :attr:`energy` or ``GlassRuntimeSettings.energy_saving`` say.
+    Windows' *Transparency effects* switch and Energy Saver state are followed
+    live.  While either constraint is active, the backdrop is forced into the
+    opaque energy-saving configuration no matter what :attr:`energy` or
+    ``GlassRuntimeSettings.energy_saving`` say.
+
+    Background sources are created lazily: wallpaper mode never captures the
+    screen, and screen mode never loads the wallpaper.
     """
 
     #: ``BackdropConfig`` item painted as the whole-window backdrop.
     default_item: str = "bg"
-
-    #: QSS-accessible material fields (``qproperty-frost*``).
-    (
-        frostTint, frostEnergyTint, frostOpacity, frostBlur, frostFrost,
-        frostNoise, frostSheen, frostSaturation, frostBrightness, frostBorder,
-        frostRadius, frostVignette,
-    ) = _frost_properties()
 
     def __init__(self, host: QWidget, parent: QWidget | None = None) -> None:
         super().__init__(parent if parent is not None else host)
@@ -634,6 +528,10 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         self._shutdown_done = False
         self._watched_window: QWidget | None = None
         self._transparency_watcher: TransparencyEffectsWatcher | None = None
+        self.desktop: DesktopSource | None = None
+        self.wallpaper: WallpaperSource | None = None
+        self.source: DesktopSource | WallpaperSource | None = None
+        self._gpu_surface: GpuSurface | None = None
 
         # The real UI of the host window is mounted here, on top of the glass.
         self.content_layout = QVBoxLayout(self)
@@ -645,33 +543,27 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         self.setAutoFillBackground(False)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
 
-        self.desktop = DesktopSource.capture(dynamic=self.config.screen_tracking, fps=self.config.fps)
-        self.desktop.set_capture_region(self._global_rect(), CAPTURE_SCALE)
-        self.wallpaper = WallpaperSource()
-        self.source = self.wallpaper if self.config.wallpaper else self.desktop
-        self.desktop.updated.connect(self.update)
-        self.wallpaper.updated.connect(self.update)
-
-        # The controller watches the *host* window: activation events used by
-        # auto_energy_on_focus_loss are delivered to the top-level window, never
-        # to a child widget.  Painting still happens in backdrop coordinates.
+        # The removed runtime knobs are fixed to their documented defaults:
+        # 250 ms transitions and automatic energy saving on focus loss.
         self.energy = EnergyModeController(
             self._host,
             self._render_background,
-            duration_ms=self.config.transition_ms,
-            auto_on_focus_loss=self.config.auto_energy_on_focus_loss,
+            duration_ms=250,
+            auto_on_focus_loss=True,
         )
         self.energy.energyChanged.connect(self._on_energy_changed)
         self.energy.transitionFinished.connect(self._on_energy_finished)
         self.energy.set_explicit(self.config.energy_saving)
 
-        # Windows' own transparency switch outranks every application setting:
-        # when it is off, the backdrop may only paint the opaque energy mode.
+        # System constraints outrank every application setting: while Windows
+        # transparency is off or Energy Saver is active, only the opaque energy
+        # mode may be painted.
         self._sync_system_transparency()
 
         # A child never receives its host's move/hide events, so watch them.
         self._host.installEventFilter(self)
         self._sync_window_watch()
+        self._sync_gpu_surface()
         self._sync_background_source()
 
     # -- public API -------------------------------------------------------
@@ -689,11 +581,10 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
 
     @property
     def system_transparency_enabled(self) -> bool:
-        """Whether the Windows transparency switch currently allows glass.
+        """Whether Windows currently allows glass.
 
-        Always ``True`` on other platforms, when the preference cannot be
-        read, or when the host opted out with
-        ``respect_system_transparency=False``.
+        ``True`` only when transparency effects are on and Energy Saver is not
+        active.  The property is always ``True`` on non-Windows platforms.
         """
         watcher = self._transparency_watcher
         return True if watcher is None else watcher.enabled
@@ -744,9 +635,11 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         try:
             self._set_capture_excluded(False)
             self._live_capture_active = False
-            self.desktop.set_dynamic(False)
-            self.desktop.set_paused(True)
-            self.wallpaper.stop()
+            if self.desktop is not None:
+                self.desktop.set_dynamic(False)
+                self.desktop.set_paused(True)
+            if self.wallpaper is not None:
+                self.wallpaper.stop()
         except RuntimeError:
             # Some child object was already deleted; nothing left to release.
             pass
@@ -770,11 +663,11 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         return QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
 
     def _sync_window_watch(self) -> None:
-        """也监听真正的顶层窗口（宿主被嵌入到别的窗口时）。
+        """Also watch the real top-level window when the host is embedded.
 
-        玻璃采样依赖窗口的全局位置：顶层窗口移动/缩放后必须重绘，否则玻璃
-        会停留在旧位置，直到其它事件碰巧触发重绘。宿主是子控件时收不到顶层
-        窗口的 Move 事件，所以这里把事件过滤器挂到 ``host.window()`` 上。
+        Glass sampling depends on the window's global position.  When the host
+        is a child widget it never receives its top-level window's Move events,
+        so the event filter is attached to ``host.window()`` as well.
         """
         try:
             window = self._host.window()
@@ -792,30 +685,17 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
             window.installEventFilter(self)
 
     def _sync_system_transparency(self) -> None:
-        """Bind/unbind the Windows transparency switch for this backdrop."""
-        if self.config.respect_system_transparency:
-            if self._transparency_watcher is None:
-                watcher = shared_transparency_watcher()
-                self._transparency_watcher = watcher
-                watcher.transparencyChanged.connect(
-                    self._on_system_transparency_changed
-                )
-            self._on_system_transparency_changed(self._transparency_watcher.enabled)
-            return
-
-        watcher = self._transparency_watcher
-        self._transparency_watcher = None
-        if watcher is not None:
-            try:
-                watcher.transparencyChanged.disconnect(
-                    self._on_system_transparency_changed
-                )
-            except (RuntimeError, TypeError):
-                pass
-        self.energy.set_forced(False)
+        """Bind the system glass constraint watcher for this backdrop."""
+        if self._transparency_watcher is None:
+            watcher = shared_transparency_watcher()
+            self._transparency_watcher = watcher
+            watcher.transparencyChanged.connect(
+                self._on_system_transparency_changed
+            )
+        self._on_system_transparency_changed(self._transparency_watcher.enabled)
 
     def _on_system_transparency_changed(self, enabled: bool) -> None:
-        # The registry value is the ground truth: while it is off no glass may
+        # System state is authoritative: when glass is not allowed no glass may
         # be painted, regardless of explicit or focus-driven energy settings.
         self.energy.set_forced(not enabled)
 
@@ -826,49 +706,92 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         if config.background_mode != previous.background_mode:
             # Re-select wallpaper/desktop and redo capture region + policy.
             self._sync_background_source()
-        else:
-            if config.fps != previous.fps:
-                self.desktop.set_fps(config.fps)
-            if config.allow_capture != previous.allow_capture:
-                self._update_capture_policy()
+        elif config.fps != previous.fps and self.desktop is not None:
+            self.desktop.set_fps(config.fps)
 
         if config.energy_saving != previous.energy_saving:
             self.energy.set_explicit(config.energy_saving)
-        if config.auto_energy_on_focus_loss != previous.auto_energy_on_focus_loss:
-            self.energy.set_auto_on_focus_loss(config.auto_energy_on_focus_loss)
-        if config.transition_ms != previous.transition_ms:
-            self.energy.set_duration(config.transition_ms)
-        if (config.respect_system_transparency
-                != previous.respect_system_transparency):
-            self._sync_system_transparency()
+        if config.gpu != previous.gpu:
+            self._sync_gpu_surface()
 
         self._update_capture_policy()
         self.update()
 
     # -- background source -----------------------------------------------
+    def _on_source_updated(self) -> None:
+        """Repaint when the active background source produced a new frame."""
+        self.update()
+
+    def _release_desktop(self) -> None:
+        """Stop and discard the live desktop source, if one exists."""
+        desktop, self.desktop = self.desktop, None
+        if desktop is None:
+            return
+        try:
+            desktop.set_dynamic(False)
+            desktop.set_paused(True)
+            desktop.updated.disconnect(self._on_source_updated)
+        except (RuntimeError, TypeError):
+            pass
+        try:
+            self._set_capture_excluded(False)
+        except RuntimeError:
+            self._capture_excluded = False
+        self._live_capture_active = False
+        desktop.deleteLater()
+
+    def _release_wallpaper(self) -> None:
+        """Stop and discard the static wallpaper source, if one exists."""
+        wallpaper, self.wallpaper = self.wallpaper, None
+        if wallpaper is None:
+            return
+        try:
+            wallpaper.stop()
+            wallpaper.updated.disconnect(self._on_source_updated)
+        except (RuntimeError, TypeError):
+            pass
+        wallpaper.deleteLater()
+
     def _sync_background_source(self) -> None:
-        selected = self.wallpaper if self.config.wallpaper else self.desktop
-        if selected is not self.source:
-            self.source = selected
         if self.config.wallpaper:
+            self._release_desktop()
+            if self.wallpaper is None:
+                # The watcher is started by showEvent once the host is visible.
+                self.wallpaper = WallpaperSource(watch=False)
+                self.wallpaper.updated.connect(self._on_source_updated)
+            self.source = self.wallpaper
             self.wallpaper.reload()
+            if self._host.isVisible():
+                self.wallpaper.start_watch()
         else:
+            self._release_wallpaper()
+            if self.desktop is None:
+                # Exclude the window before the first capture so the initial
+                # frame cannot contain the glass itself.
+                if self._host.isVisible():
+                    self._set_capture_excluded(True)
+                self.desktop = DesktopSource.capture(
+                    dynamic=True, fps=self.config.fps
+                )
+                self.desktop.updated.connect(self._on_source_updated)
+            self.source = self.desktop
             self.desktop.set_dynamic(True)
             self.desktop.set_fps(self.config.fps)
-        self._sync_capture_region()
+            self._sync_capture_region()
         self._update_capture_policy()
         self.update()
 
     def _sync_capture_region(self) -> None:
-        if self.config.screen_tracking:
+        if self.config.screen_tracking and self.desktop is not None:
             self.desktop.set_capture_region(self._capture_global_rect(), CAPTURE_SCALE)
 
     def _capture_global_rect(self) -> QRect:
-        """玻璃采样需要截取的屏幕区域：backdrop 矩形，必要时扩展到顶层窗口。
+        """Screen region sampled by the glass.
 
-        宿主是子控件时（例如 NavigationView 被嵌进自定义标题栏窗口），标题栏
-        这类“抬头”会用同一套玻璃材质采样，而它位于 backdrop 上方。只截
-        backdrop 自己的矩形会采不到那些像素，抬头只能退化成平均色。
+        Normally this is the backdrop rectangle.  When the host is embedded in
+        another window, title bars and similar chrome above the backdrop sample
+        the same material, so the region is expanded to cover the whole
+        top-level window; otherwise those pixels cannot be captured.
         """
         rect = self._global_rect()
         try:
@@ -883,6 +806,68 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
             return rect
         return rect.united(window_rect)
 
+    # -- GPU surface ------------------------------------------------------
+    def _sync_gpu_surface(self) -> None:
+        """Create or remove the optional GPU paint surface."""
+        surface = self._gpu_surface
+        if self.config.gpu:
+            if surface is None or not shiboken6.isValid(surface):
+                try:
+                    surface = GpuSurface(self, self._paint_gpu)
+                    surface.setGeometry(self.rect())
+                    surface.lower()
+                    if self.isVisible():
+                        surface.show()
+                    self._gpu_surface = surface
+                except Exception:
+                    # OpenGL may be unavailable; the CPU paint path remains.
+                    self._gpu_surface = None
+                    surface = None
+            else:
+                surface.setGeometry(self.rect())
+                surface.lower()
+                if self.isVisible():
+                    surface.show()
+        elif surface is not None:
+            self._gpu_surface = None
+            try:
+                surface.hide()
+                surface.deleteLater()
+            except RuntimeError:
+                pass
+        self.update()
+
+    def _sync_gpu_geometry(self) -> None:
+        """Keep the GPU surface aligned with the backdrop rectangle."""
+        surface = self._gpu_surface
+        if surface is not None and shiboken6.isValid(surface):
+            surface.setGeometry(self.rect())
+            surface.lower()
+
+    def update(self, *args):
+        """Repaint the backdrop and the optional GPU surface."""
+        surface = getattr(self, "_gpu_surface", None)
+        if surface is not None:
+            try:
+                if shiboken6.isValid(surface):
+                    surface.update()
+            except RuntimeError:
+                pass
+        if args:
+            return super().update(*args)
+        return super().update()
+
+    def _paint_gpu(self, painter: QPainter) -> None:
+        """Render the same glass scene through the GPU paint engine."""
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        if self.energy.paint(painter):
+            return
+        self._paint_glass(painter)
+
     # -- energy mode -----------------------------------------------------
     def _on_energy_changed(self, _active: bool) -> None:
         self._update_capture_policy()
@@ -893,10 +878,11 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         self.update()
 
     def _update_capture_policy(self) -> None:
-        if not self._host.isVisible():
+        if self.desktop is None or not self._host.isVisible():
             return
-        live = bool(self.config.screen_tracking and not self.config.allow_capture
-                    and not self.energy.active)
+        # Capture compatibility is intentionally fixed to the default: the
+        # window is excluded from capture whenever live sampling is active.
+        live = bool(self.config.screen_tracking and not self.energy.active)
         was_live = self._live_capture_active
         if live and not self._set_capture_excluded(True):
             live = False
@@ -925,7 +911,8 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
     def _release_capture(self) -> None:
         self._set_capture_excluded(False)
         self._live_capture_active = False
-        self.desktop.set_paused(True)
+        if self.desktop is not None:
+            self.desktop.set_paused(True)
 
     # -- host events -------------------------------------------------------
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
@@ -947,7 +934,7 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
                 self._release_capture()
                 QTimer.singleShot(0, self._deferred_shutdown)
         elif obj is self._watched_window:
-            # 宿主是子控件：顶层窗口移动/缩放同样会让玻璃采样失效。
+            # Embedded host: top-level moves/resizes also invalidate sampling.
             if event_type in (QEvent.Type.Move, QEvent.Type.Resize):
                 self._sync_capture_region()
                 self.update()
@@ -970,13 +957,15 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         self._sync_window_watch()
         self._sync_system_transparency()
         self._sync_background_source()
-        if self.config.wallpaper:
+        if self.config.wallpaper and self.wallpaper is not None:
             self.wallpaper.start_watch()
+        self._sync_gpu_surface()
         self._update_capture_policy()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._sync_capture_region()
+        self._sync_gpu_geometry()
         self.update()
 
     # -- painting --------------------------------------------------------
@@ -1010,8 +999,8 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
         ``target_rect`` is in the painter's coordinate system while
         ``global_rect`` is the matching screen rectangle used to sample the
         source image.  Sibling widgets that need their own brush (for example
-        :class:`GlassMenuBar`) call this to stay pixel-continuous with the
-        backdrop behind them.
+        a custom title bar) call this to stay pixel-continuous with the backdrop
+        behind them.
 
         ``clip=False`` keeps the painter's current clip path instead of
         replacing it with ``target_rect``: widgets that draw a material inside
@@ -1035,8 +1024,9 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
             style.saturation,
         )
         if image is None or image.isNull():
-            # 采样区域落在捕获图之外（窗口被拖出屏幕）：用源图平均色兜底，
-            # 保持与壁纸一致的玻璃色调，而不是一块与源图无关的不透明纯色。
+            # The sample region is outside the captured image (window dragged
+            # off-screen): fall back to the source's average colour so the tint
+            # still matches the wallpaper.
             painter.fillRect(target_rect, self.source.average_color())
         else:
             offset = target.topLeft() - QPointF(global_rect.topLeft())
@@ -1069,6 +1059,10 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
             self._paint_normal(painter)
 
     def paintEvent(self, event) -> None:  # noqa: N802
+        surface = self._gpu_surface
+        if surface is not None and shiboken6.isValid(surface):
+            # The GPU surface paints the glass background above this widget.
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
@@ -1085,11 +1079,12 @@ class GlassBackdrop(_FrostStyleMixin, QWidget):
 
     # -- window gestures (forwarded to the host) ---------------------------
     def _host_is_window(self) -> bool:
-        """只有顶层宿主窗口才响应窗口级手势。
+        """Only a top-level host window responds to window-level gestures.
 
-        当 backdrop 被嵌入到另一个窗口（宿主是被 reparent 的子控件）时，
-        拖动会把宿主控件从布局里挪走（外层窗口并不会移动），双击还会关闭
-        这个子控件，所以这类窗口级手势必须关掉。
+        When the backdrop is embedded in another window (the host is a
+        reparented child widget), dragging would move the host widget out of
+        its layout and double-clicking would close that child instead of the
+        outer window, so these gestures must be disabled.
         """
         host = self._host
         return host is not None and host.isWindow()
@@ -1153,17 +1148,11 @@ class GlassPanel(_FrostStyleMixin, QWidget):
     #: ``BackdropConfig`` item painted by the panel.
     default_item: str = "bg"
 
-    #: QSS-accessible material fields (``qproperty-frost*``).
-    (
-        frostTint, frostEnergyTint, frostOpacity, frostBlur, frostFrost,
-        frostNoise, frostSheen, frostSaturation, frostBrightness, frostBorder,
-        frostRadius, frostVignette,
-    ) = _frost_properties()
-
     def __init__(self, layout, parent: QWidget | None = None, *,
                  style: FrostStyle | None = None,
                  blur_source: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setLayout(layout)
         self.setAutoFillBackground(False)
         # Keep the panel compact in a vertical layout: height follows content.
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
@@ -1213,7 +1202,8 @@ class GlassPanel(_FrostStyleMixin, QWidget):
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         path = rounded_path(rect, style.radius)
         if not self._transparency.enabled:
-            # No glass while Windows transparency effects are off.
+            # No glass while system transparency is disabled or Energy Saver
+            # is active.
             painter.setClipPath(path)
             painter.fillRect(rect, opaque_tint(style))
             painter.end()
@@ -1278,10 +1268,9 @@ class _GlassHostMixin:
 
     # -- events -----------------------------------------------------------
     def keyPressEvent(self, event) -> None:  # noqa: N802
-        # 只有作为顶层窗口时才按 ESC 关闭。宿主把它内嵌成子控件时（例如
-        # ``NavigationView`` 被加进 ``TitleBarWindow``），按键会从焦点控件
-        # 冒泡到这里；``close()`` 对子控件只是隐藏，且没有任何恢复入口，
-        # 用户只能重启应用。
+        # Only close on ESC when this is a top-level window.  When the host is
+        # embedded as a child widget, key presses bubble here from the focused
+        # control; closing a child merely hides it with no way to restore it.
         if event.key() == Qt.Key.Key_Escape and self.isWindow():
             self.close()
             return
@@ -1338,142 +1327,3 @@ class GlassMainWindow(_GlassHostMixin, QMainWindow):
         backdrop = getattr(self, 'backdrop', None)
         if backdrop is not None and shiboken6.isValid(backdrop):
             backdrop.setGeometry(self.rect())
-
-
-
-class GlassMenuBar(_FrostStyleMixin, QMenuBar):
-    """QMenuBar that paints the sidebar material over a :class:`GlassMainWindow`.
-
-    A QMainWindow's menu bar is laid out outside the central widget, so the
-    bar cannot be a child of the backdrop.  Instead the bar paints the
-    backdrop's blurred source itself with :attr:`background_style`
-    (the ``sidebar`` item of ``backdrop.normal`` by default), keeping the
-    pixels continuous with the window glass while giving the bar its own brush::
-
-        window = GlassMainWindow()
-        window.setMenuBar(GlassMenuBar(window))
-
-    The material fields are QSS-able (``qproperty-frost*``) and a ``"thin"``
-    preset is available through ``GlassMenuBar[glassStyle="thin"]`` in the
-    theme style sheets (see :func:`apply_glass_style`).  Popup menus (``QMenu``)
-    keep their normal opaque style.
-    """
-
-    #: ``BackdropConfig`` item painted by the bar (sidebar variant by default).
-    default_item: str = "sidebar"
-
-    #: QSS-accessible material fields (``qproperty-frost*``).
-    (
-        frostTint, frostEnergyTint, frostOpacity, frostBlur, frostFrost,
-        frostNoise, frostSheen, frostSaturation, frostBrightness, frostBorder,
-        frostRadius, frostVignette,
-    ) = _frost_properties()
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.background_style = self.background_style.copy()
-        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
-        self.setAutoFillBackground(False)
-        # A widget-local rule outranks the application style sheet, so an
-        # opaque ``QMenuBar { background-color: ... }`` there is neutralised
-        # while the ::item rules keep working.
-        self.setStyleSheet('QMenuBar { background: transparent; }')
-        self._transparency = shared_transparency_watcher()
-        self._transparency.transparencyChanged.connect(self._on_transparency_changed)
-        self._watched_host: QWidget | None = None
-        self._watch_host(self.parentWidget())
-
-    def _on_transparency_changed(self, _enabled: bool) -> None:
-        self.update()
-
-    # -- host tracking ----------------------------------------------------
-    def _watch_host(self, host: QWidget | None) -> None:
-        """Re-sample the wallpaper when the host window moves/resizes."""
-        if host is self._watched_host:
-            return
-        old = self._watched_host
-        if old is not None and shiboken6.isValid(old):
-            try:
-                old.removeEventFilter(self)
-            except RuntimeError:
-                pass
-        self._watched_host = host
-        if host is not None:
-            host.installEventFilter(self)
-
-    def event(self, event) -> bool:  # noqa: N802
-        if event.type() == QEvent.Type.ParentChange:
-            self._watch_host(self.parentWidget())
-        return super().event(event)
-
-    def eventFilter(self, obj, event) -> bool:  # noqa: N802
-        if obj is self._watched_host and event.type() in (
-            QEvent.Type.Move, QEvent.Type.Resize
-        ):
-            self.update()
-        return super().eventFilter(obj, event)
-
-    # -- painting ---------------------------------------------------------
-    def paintEvent(self, event) -> None:  # noqa: N802
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        style = self.background_style
-        backdrop = self._backdrop()
-        if backdrop is None:
-            if self._transparency.enabled:
-                # No glass window behind us: paint the brush over whatever is
-                # already there (best effort, e.g. a plain QMainWindow).
-                paint_frost_overlay(painter, QRectF(self.rect()), style,
-                                    radius=0, border=False)
-            else:
-                painter.fillRect(self.rect(), opaque_tint(style))
-        elif backdrop.energy.active:
-            painter.fillRect(self.rect(), opaque_tint(style))
-        else:
-            global_rect = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
-            backdrop.paint_material(painter, QRectF(self.rect()), global_rect, style)
-        painter.end()
-        super().paintEvent(event)
-
-    def _backdrop(self) -> "GlassBackdrop | None":
-        parent = self.parentWidget()
-        backdrop = getattr(parent, 'backdrop', None) if parent is not None else None
-        if backdrop is not None and shiboken6.isValid(backdrop):
-            return backdrop
-        return None
-
-
-class GlassDialog(_GlassHostMixin, QDialog):
-    """QDialog whose whole client area is glass.
-
-    The backdrop fills the dialog edge to edge; application content is inset
-    by :attr:`CONTENT_MARGIN` and separated by :attr:`CONTENT_SPACING`.
-    """
-
-    #: Padding between the dialog edge and its content.
-    CONTENT_MARGIN = 12
-    #: Spacing between content widgets.
-    CONTENT_SPACING = 8
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        layout.addWidget(self._attach_backdrop())
-        margin = self.CONTENT_MARGIN
-        self.content_layout.setContentsMargins(margin, margin, margin, margin)
-        self.content_layout.setSpacing(self.CONTENT_SPACING)
-
-    def setLayout(self, layout) -> None:  # noqa: N802
-        """Mount an application layout on the glass content area.
-
-        The dialog owns the outer padding, so the mounted layout loses its own
-        margins (they would otherwise add up to more than ``CONTENT_MARGIN``)
-        and uses ``CONTENT_SPACING`` between its widgets.
-        """
-        if layout is None or layout is QWidget.layout(self):
-            return
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(self.CONTENT_SPACING)
-        self.content_layout.addLayout(layout)

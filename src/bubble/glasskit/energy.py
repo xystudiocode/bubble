@@ -53,7 +53,7 @@ class EnergyModeController(QObject):
         self._transition_t = 0.0
         self._transition_from: QPixmap | None = None
         self._transition_to: QPixmap | None = None
-        #: ``detach()`` 之后不再响应宿主窗口事件（背板已被停用 / 销毁）。
+        #: After ``detach()`` the controller no longer reacts to host events.
         self._detached = False
 
         self._anim = QVariantAnimation(self)
@@ -63,6 +63,8 @@ class EnergyModeController(QObject):
         self._anim.finished.connect(self._on_anim_finished)
 
         self._window.installEventFilter(self)
+        self._top_window: QWidget | None = None
+        self._sync_top_window()
 
     # -- public state ------------------------------------------------------
     @property
@@ -146,6 +148,37 @@ class EnergyModeController(QObject):
                 window.removeEventFilter(self)
             except (RuntimeError, TypeError):
                 pass
+        top = self._top_window
+        self._top_window = None
+        if top is not None and top is not window:
+            try:
+                top.removeEventFilter(self)
+            except (RuntimeError, TypeError):
+                pass
+
+    def _sync_top_window(self) -> None:
+        """Watch the real top-level window as well as the host widget.
+
+        Activation events are delivered to the top-level window only.  When the
+        host is embedded as a child widget (for example a navigation view in a
+        custom title-bar window), it never receives them, so the controller must
+        also observe ``window.window()``.
+        """
+        try:
+            top = self._window.window()
+        except RuntimeError:
+            return
+        if top is self._top_window:
+            return
+        previous = self._top_window
+        if previous is not None:
+            try:
+                previous.removeEventFilter(self)
+            except (RuntimeError, TypeError):
+                pass
+        self._top_window = top
+        if top is not None and top is not self._window:
+            top.installEventFilter(self)
 
     # -- painting ----------------------------------------------------------
     def paint(self, painter: QPainter) -> bool:
@@ -170,7 +203,7 @@ class EnergyModeController(QObject):
         target = bool(
             self._forced
             or self._explicit
-            or (self._auto and not self._window.isActiveWindow())
+            or (self._auto and not self._window.window().isActiveWindow())
         )
         if not self._window.isVisible():
             if immediate:
@@ -273,9 +306,10 @@ class EnergyModeController(QObject):
 
     # -- focus / resize ----------------------------------------------------
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
-        # PySide 可能为此 C++ 对象重建 Python 包装（宿主窗口比包装活得久），
-        # 重建出来的对象没有 __init__ 里的属性；按已 detach 处理，避免事件
-        # 分发里抛异常污染解释器状态。
+        # PySide may recreate the Python wrapper for this C++ object (the host
+        # window can outlive the wrapper).  A recreated object has none of the
+        # attributes assigned in __init__, so treat it as detached instead of
+        # raising during event dispatch.
         if getattr(self, '_detached', True):
             return super().eventFilter(obj, event)
         if obj is self._window:
@@ -288,4 +322,15 @@ class EnergyModeController(QObject):
                 self._refresh()
             elif event_type == QEvent.Type.Resize and self._transition_active:
                 self._scale_snapshots()
+            elif event_type == QEvent.Type.ParentChange:
+                self._sync_top_window()
+                QTimer.singleShot(0, self._refresh)
+        elif obj is self._top_window:
+            event_type = event.type()
+            if event_type == QEvent.Type.Show:
+                QTimer.singleShot(0, self._refresh)
+            elif event_type in (QEvent.Type.WindowActivate,
+                                QEvent.Type.WindowDeactivate,
+                                QEvent.Type.ActivationChange):
+                self._refresh()
         return super().eventFilter(obj, event)

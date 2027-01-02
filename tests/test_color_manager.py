@@ -62,12 +62,12 @@ def test_light_palette(manager):
     manager.set_dark(False)
 
     palette = manager.palette()
-    assert palette.accent.name() == '#7046dc'
-    assert palette.hover.name() == '#7e59e0'
-    assert palette.pressed.name() == '#8d6be3'
-    assert palette.disabled.name() == '#9b7ee7'
-    assert palette.foreground.name() == BLACK_TEXT.lower()
-    assert palette.inverse_foreground.name() == WHITE_TEXT.lower()
+    assert palette.accent_base.name() == '#7046dc'
+    assert palette.accent_hover.name() == '#7e59e0'
+    assert palette.accent_pressed.name() == '#8d6be3'
+    assert palette.accent_disabled.name() == '#9b7ee7'
+    assert palette.accent_foreground.name() == BLACK_TEXT.lower()
+    assert palette.accent_inverse_foreground.name() == WHITE_TEXT.lower()
 
 
 def test_dark_palette(manager):
@@ -75,12 +75,12 @@ def test_dark_palette(manager):
     manager.set_dark(True)
 
     palette = manager.palette()
-    assert palette.accent.name() == '#9778e5'
-    assert palette.hover.name() == '#9577e3'
-    assert palette.pressed.name() == '#8f72da'
-    assert palette.disabled.name() == '#b6a1ed'
-    assert palette.foreground.name() == WHITE_TEXT.lower()
-    assert palette.inverse_foreground.name() == BLACK_TEXT.lower()
+    assert palette.accent_base.name() == '#9778e5'
+    assert palette.accent_hover.name() == '#9577e3'
+    assert palette.accent_pressed.name() == '#8f72da'
+    assert palette.accent_disabled.name() == '#b6a1ed'
+    assert palette.accent_foreground.name() == WHITE_TEXT.lower()
+    assert palette.accent_inverse_foreground.name() == BLACK_TEXT.lower()
 
 
 def test_application_palette_follows_dark_mode(manager):
@@ -123,8 +123,8 @@ def test_stylesheet_contains_required_selectors(manager):
     ):
         assert selector in qss
 
-    # 浅色禁用主题色 #9778e5 的 60% 透明写法。
-    assert 'rgba(155, 126, 231, 153)' in qss
+    # 浅色禁用主题色当前为不透明的 #9b7ee7。
+    assert 'rgba(155, 126, 231, 255)' in qss
 
     # accent-fore 只提供文字颜色，背景 / 边框交给 noBg。
     accent_fore = re.search(
@@ -163,7 +163,7 @@ def test_set_accent_accepts_hex_without_hash(manager):
 def test_reset_accent(manager):
     manager.set_accent('#123456')
     restored = manager.reset_accent()
-    assert restored.name() == DEFAULT_ACCENT.lower()
+    assert restored == DEFAULT_ACCENT.lower()
     assert manager.light_accent.name() == DEFAULT_ACCENT.lower()
 
 

@@ -12,15 +12,25 @@
 
 import sys
 
+from PySide6.QtCore import (
+    QEvent,QRectF,Qt
+)
+from PySide6.QtGui import (
+    QColor,QPainter,QIcon,QPalette,
+    QPixmap,QLinearGradient,QBrush
+)
+from PySide6.QtWidgets import (
+    QApplication,QLabel,QVBoxLayout,
+    QWidget,QHBoxLayout,QTextEdit,
+    QPushButton
+)
+
 import uiml
 
 from bubble.uiml import BubbleWindow
-import bubble.navigate as navmod
-from bubble.QUI import *
 from bubble.color_manager import ColorModeManager
 from bubble.navigate import (
     NavigationView,
-    TitleBarWindow,
 )
 
 #: 玻璃材质不在这里写死：``bubble.glasskit.config.backdrop`` 里的 ``normal`` /
@@ -40,8 +50,8 @@ def _rgba(color, alpha: int) -> str:
 def _demo_qss(manager: ColorModeManager) -> str:
     """由颜色托管服务生成整窗 QSS。"""
     colors = manager.palette()
-    accent = colors.accent
-    foreground = colors.foreground
+    accent = colors.accent_bg
+    foreground = colors.accent_foreground
     dark = manager.is_dark()
 
     if dark:
@@ -236,7 +246,6 @@ class DemoWindow(BubbleWindow):
         return f"Dev · {mode}"
 
     def _on_theme_changed(self, dark: bool) -> None:
-        self.set_dark(bool(dark))
         self._apply_color_theme()
         self._sync_theme_button()
         self._update_status()
@@ -279,7 +288,7 @@ class DemoWindow(BubbleWindow):
 
         app = QApplication.instance()
         app.setStyleSheet(_demo_qss(self._manager))
-        self._manager.refresh()  # 重新追加 ColorModeManager 的按钮 / Toggle 样式
+        self._manager.refresh()
 
         self._sync_glass_button()
         self.title_bar.setSubTitle(self._subtitle_text())
@@ -416,7 +425,7 @@ class DemoWindow(BubbleWindow):
             else self._glass_config.upper()
         self._status.setText(
             f"窗口状态：{state}　标题栏高度：{self.title_bar_height()}　"
-            f"当前：{mode} · 玻璃：{glass} · accent {self._manager.accent.name()}　"
+            f"当前：{mode} · 玻璃：{glass} · accent {self._manager.accent}　"
             "（拖动标题栏 / 双击标题栏试试）")
 
     def changeEvent(self, event):

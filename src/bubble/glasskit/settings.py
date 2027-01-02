@@ -1,32 +1,22 @@
-"""Reusable runtime settings for desktop-glass surfaces.
+"""Reusable runtime settings and material model for desktop-glass surfaces.
 
-Material values live in :class:`glasskit.glass.FrostStyle` (including the
-vignette).  This module only holds the non-visual/runtime switches shared by
-desktop-glass windows:
+Material values live in :class:`FrostStyle`.  This module only holds the
+non-visual/runtime switches shared by desktop-glass windows:
 
 * background source: static system wallpaper or live screen tracking
 * screen-tracking frame rate
 * optional GPU composition
 * explicit energy saving
-* automatic energy saving when the window loses focus
-* Windows' "Transparency effects" preference as a hard constraint
-* transition duration between standard and energy configurations
-* capture compatibility for screen tracking
 
 ``background_mode`` defaults to ``"wallpaper"``.  That is the Mica-like path:
-the wallpaper is sampled once, blurred by glasskit, and only reloaded when
-Windows reports a wallpaper change.  ``"screen"`` keeps the original live
-desktop tracking, which needs Windows' capture exclusion while it is active.
+the wallpaper (or the solid desktop colour) is sampled once, blurred by
+glasskit, and only reloaded when Windows reports a wallpaper change.
+``"screen"`` keeps the original live desktop tracking, which needs Windows'
+capture exclusion while it is active.
 
-``allow_capture`` only applies to ``"screen"`` mode.  It pauses live sampling
-and reuses the last frame so the window itself becomes visible to OBS and
-screenshot tools.
-
-``respect_system_transparency`` follows Windows' *Transparency effects* switch.
-When the user turns that switch off, glass cannot be shown at all: the host is
-forced into the opaque energy-saving configuration even if it asks for the
-standard one.  The switch is monitored live by
-:mod:`glasskit.transparency`.
+Glass surfaces always follow system constraints: Windows' *Transparency
+effects* switch and the Energy Saver overlay can force the opaque
+energy-saving configuration.  Those behaviours are not runtime options.
 """
 
 from __future__ import annotations
@@ -36,34 +26,66 @@ from dataclasses import dataclass, replace
 BACKGROUND_WALLPAPER = "wallpaper"
 BACKGROUND_SCREEN = "screen"
 
+# Valid ranges for the numeric material fields.  They are enforced by
+# ``FrostStyle.__post_init__`` so programmatic construction and registry
+# updates behave the same as tuples loaded from configuration files.
+FROST_RANGES: dict[str, tuple[int, int]] = {
+    "opacity": (0, 100),
+    "blur": (0, 200),
+    "frost": (0, 100),
+    "noise": (0, 100),
+    "sheen": (0, 100),
+    "saturation": (0, 300),
+    "brightness": (0, 300),
+    "border": (0, 100),
+    "radius": (0, 100),
+    "vignette": (0, 100),
+}
+
+
+def _clamp_int(value, low: int, high: int) -> int:
+    """Return ``value`` as an integer clamped to ``[low, high]``."""
+    return max(low, min(high, int(value)))
+
 
 @dataclass
 class GlassRuntimeSettings:
+    """Runtime switches shared by glass surfaces.
+
+    The removed policy options are intentionally fixed:
+
+    * energy-saving transition duration: 250 ms
+    * automatic energy saving on focus loss: enabled
+    * capture compatibility override for the window: disabled
+    * following system transparency / energy-saver constraints: always on
+    """
+
     background_mode: str = BACKGROUND_WALLPAPER
     fps: int = 15
     gpu: bool = False
     energy_saving: bool = False
-    auto_energy_on_focus_loss: bool = True
-    transition_ms: int = 250
-    allow_capture: bool = False
-    respect_system_transparency: bool = True
 
     def __post_init__(self) -> None:
         if self.background_mode not in (BACKGROUND_WALLPAPER, BACKGROUND_SCREEN):
             self.background_mode = BACKGROUND_WALLPAPER
-        self.fps = max(1, min(30, int(self.fps)))
-        self.transition_ms = max(0, int(self.transition_ms))
+        self.fps = _clamp_int(self.fps, 1, 30)
+        self.gpu = bool(self.gpu)
+        self.energy_saving = bool(self.energy_saving)
 
     @property
     def wallpaper(self) -> bool:
+        """Whether the source is the static wallpaper."""
         return self.background_mode == BACKGROUND_WALLPAPER
 
     @property
     def screen_tracking(self) -> bool:
+        """Whether the source is live desktop tracking."""
         return self.background_mode == BACKGROUND_SCREEN
 
     def copy(self) -> "GlassRuntimeSettings":
+        """Return an independent copy of these settings."""
         return replace(self)
+
 
 @dataclass
 class FrostStyle:
@@ -74,13 +96,12 @@ class FrostStyle:
     * ``tint`` -- the colour of the glass itself (transparency mode);
     * ``energy_tint`` -- the flat, fully opaque colour painted while the
       surface is in energy-saving mode (focus loss, Windows *Transparency
-      effects* off, ...).  It is ``None`` by default, meaning "reuse
-      ``tint``", so existing styles keep their previous look.  Set it when
-      the energy-saving fallback should be a different shade than the glass
-      (for example a solid card colour over a translucent window tint).
+      effects* off, Energy Saver active, ...).  It is ``None`` by default,
+      meaning "reuse ``tint``", so existing styles keep their previous look.
 
-    ``energy_tint`` is the last field on purpose: inserting it earlier would
-    shift the positional order of the historical fields.
+    Numeric fields are clamped to their documented ranges when the instance is
+    created.  ``energy_tint`` is the last field on purpose: inserting it
+    earlier would shift the positional order of the historical fields.
     """
 
     tint: str = "#272727"
@@ -96,6 +117,10 @@ class FrostStyle:
     vignette: int = 0
     #: Opaque colour used only by energy-saving mode; ``None`` = follow ``tint``.
     energy_tint: str | None = None
+
+    def __post_init__(self) -> None:
+        for field, (low, high) in FROST_RANGES.items():
+            setattr(self, field, _clamp_int(getattr(self, field), low, high))
 
     @property
     def energy_color(self):
@@ -118,9 +143,11 @@ class FrostStyle:
         return value
 
     def copy(self) -> "FrostStyle":
+        """Return an independent copy of this style."""
         return replace(self)
 
     def snapshot(self) -> tuple:
+        """Return the style values as an immutable tuple."""
         return (self.tint, self.opacity, self.blur, self.frost, self.noise,
                 self.sheen, self.saturation, self.brightness, self.border,
                 self.radius, self.vignette, self.energy_tint)

@@ -13,11 +13,15 @@
     ToggleSwitch(checked=True)                   # 打开态自动使用主题色
 """
 
-import sys
+from PySide6.QtWidgets import (
+    QApplication,QLabel,QVBoxLayout,
+    QWidget,QHBoxLayout,QLineEdit,
+    QPushButton
+)
 
+import sys
 import uiml
 
-from bubble.QUI import *
 from bubble.color_manager import ColorModeManager
 from bubble.widgets import ToggleSwitch
 

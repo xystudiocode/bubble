@@ -6,7 +6,9 @@ glass region as well as colour/saturation controls.
 
 Two backdrop sources are provided: :class:`DesktopSource` for live screen
 tracking and :class:`WallpaperSource` for a Mica-like static system wallpaper
-that only reloads when Windows reports a wallpaper change.
+that only reloads when Windows reports a wallpaper change.  Windows solid
+colour wallpapers (``BackgroundType == 1``) are rendered as a pure-colour image
+at the screen size.
 
 Pillow is used only for Gaussian blur and noise generation; all UI drawing
 stays in Qt.  When Pillow or screen capture is unavailable the library falls
@@ -18,7 +20,6 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import os
-import random
 import sys
 from collections import OrderedDict
 from datetime import datetime
@@ -104,7 +105,8 @@ _TEXTURE_CACHE: dict[tuple, QPixmap] = {}
 
 
 def _noise_alpha_layer(size: int, sigma: float, gain: float, seed: int) -> QImage:
-    random.seed(seed)
+    # ``seed`` is kept for API compatibility; the noise generator below does
+    # not consume Python's global random state.
     noise = Image.effect_noise((size, size), sigma).convert("L")
     # Gaussian noise centres around 128.  Turn it into sparse high/lowlights.
     lut = []
@@ -134,7 +136,6 @@ def noise_texture(kind: str = "grain", size: int = 768) -> QPixmap:
         return pix
 
     if kind == "cloud":
-        random.seed(41)
         tiny = Image.effect_noise((96, 96), 72).convert("L").filter(ImageFilter.GaussianBlur(2.2))
         cloud = tiny.resize((size, size), Image.Resampling.BICUBIC)
         cloud = cloud.filter(ImageFilter.GaussianBlur(10))
@@ -381,27 +382,120 @@ def system_wallpaper_path() -> str:
     return ""
 
 
+WALLPAPERS_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers"
+WALLPAPER_BACKGROUND_TYPE_VALUE = "BackgroundType"
+COLORS_KEY = r"Control Panel\Colors"
+WALLPAPER_COLOR_VALUE = "BackGround"
+
+
+def _read_hkcu_value(key_path: str, value_name: str):
+    """Read one value from ``HKEY_CURRENT_USER`` without modifying anything."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            value, _value_type = winreg.QueryValueEx(key, value_name)
+        return value
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def wallpaper_background_type() -> int | None:
+    """Return Windows' wallpaper background type, or ``None`` if unreadable.
+
+    ``0`` is a picture, ``1`` is a solid colour and ``2`` is a slideshow.
+    """
+    value = _read_hkcu_value(WALLPAPERS_KEY, WALLPAPER_BACKGROUND_TYPE_VALUE)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def is_solid_wallpaper() -> bool:
+    """Whether Windows is configured to use a solid colour desktop."""
+    return wallpaper_background_type() == 1
+
+
+def system_wallpaper_color() -> QColor | None:
+    """Return the solid desktop colour from ``Control Panel\\Colors``.
+
+    The ``BackGround`` value is a REG_SZ string such as ``"255 0 0"``.  Returns
+    ``None`` when the value is missing or malformed.
+    """
+    value = _read_hkcu_value(COLORS_KEY, WALLPAPER_COLOR_VALUE)
+    if not isinstance(value, str):
+        return None
+    parts = value.strip().split()
+    if len(parts) != 3:
+        return None
+    try:
+        red, green, blue = (int(part) for part in parts)
+    except ValueError:
+        return None
+    if any(channel < 0 or channel > 255 for channel in (red, green, blue)):
+        return None
+    return QColor(red, green, blue)
+
+
+def _solid_wallpaper_image(geometry: QRect, dpr: float, color: QColor) -> QImage:
+    """Create an opaque solid-colour image matching the screen size."""
+    width = max(2, int(round(geometry.width() * dpr)))
+    height = max(2, int(round(geometry.height() * dpr)))
+    image = QImage(width, height, QImage.Format.Format_RGB32)
+    image.fill(color)
+    return image
+
+
 def _wallpaper_state(geometry: QRect | None = None, dpr: float = 1.0) -> tuple:
-    """Cheap signature used to detect wallpaper file or screen changes."""
-    appdata = os.environ.get("APPDATA", "")
-    transcoded = (Path(appdata) / "Microsoft" / "Windows" / "Themes" / "TranscodedWallpaper"
-                  if appdata else None)
-    files = []
-    for kind, path in (("source", system_wallpaper_path()), ("transcoded", str(transcoded) if transcoded else "")):
-        if not path:
-            files.append((kind, ""))
-            continue
-        try:
-            stat = Path(path).stat()
-            files.append((kind, path, stat.st_mtime_ns, stat.st_size))
-        except OSError:
-            files.append((kind, path, None, None))
+    """Cheap signature used to detect wallpaper colour, file or screen changes."""
     geo = geometry or QRect()
-    return (geo.x(), geo.y(), geo.width(), geo.height(), round(float(dpr), 3), tuple(files))
+    background_type = wallpaper_background_type()
+    color_key: tuple[int, int, int] | None = None
+    files: list[tuple] = []
+    if background_type == 1:
+        # In solid-colour mode only the registry values matter.  Watching the
+        # old wallpaper file here would keep the stale picture alive.
+        color = system_wallpaper_color()
+        if color is not None:
+            color_key = (color.red(), color.green(), color.blue())
+    else:
+        appdata = os.environ.get("APPDATA", "")
+        transcoded = (
+            Path(appdata) / "Microsoft" / "Windows" / "Themes" / "TranscodedWallpaper"
+            if appdata else None
+        )
+        for kind, path in (
+            ("source", system_wallpaper_path()),
+            ("transcoded", str(transcoded) if transcoded else ""),
+        ):
+            if not path:
+                files.append((kind, ""))
+                continue
+            try:
+                stat = Path(path).stat()
+                files.append((kind, path, stat.st_mtime_ns, stat.st_size))
+            except OSError:
+                files.append((kind, path, None, None))
+    return (
+        geo.x(), geo.y(), geo.width(), geo.height(), round(float(dpr), 3),
+        background_type, color_key, tuple(files),
+    )
 
 
 def _load_wallpaper_image(path: str, geometry: QRect, dpr: float) -> QImage | None:
-    """Load and cover-fit the wallpaper for the primary screen."""
+    """Load and cover-fit the wallpaper, or build the solid-colour image."""
+    if is_solid_wallpaper():
+        color = system_wallpaper_color()
+        if color is None:
+            # Windows' default desktop colour is black; use it when the
+            # registry value is malformed or has just disappeared.
+            color = QColor(0, 0, 0)
+        return _solid_wallpaper_image(geometry, dpr, color)
     if not path:
         return None
     try:
@@ -495,10 +589,11 @@ class DesktopSource(QObject):
         return self._revision
 
     def average_color(self) -> QColor:
-        """捕获图的平均颜色。
+        """Return the average colour of the stored capture.
 
-        采样区域落在屏幕/图像之外时（窗口被拖出屏幕），用它给玻璃兜底，
-        保持与源图一致的色调，而不是刷一块与壁纸无关的纯色。
+        Used as the glass fallback when the sampled region falls outside the
+        screen or image (for example, a window dragged off-screen), keeping the
+        tint consistent with the source instead of painting an unrelated solid.
         """
         revision = getattr(self, "_average_revision", -1)
         if revision != self._revision:
@@ -730,16 +825,16 @@ class WallpaperSource(DesktopSource):
 
     The source behaves like :class:`DesktopSource` for painting and caching, but
     it never samples the screen.  A filesystem watcher (with a slow polling
-    fallback) reloads the image only when the wallpaper file or the primary
-    screen geometry changes.  That keeps idle CPU cost near zero while still
-    following Windows theme/slideshow changes.
+    fallback) reloads the image only when the wallpaper file, the solid desktop
+    colour, or the primary screen geometry changes.  Solid colour wallpapers
+    (``BackgroundType == 1``) are rendered as a screen-sized pure-colour image.
     """
 
     def __init__(self, parent: QObject | None = None, *, watch: bool = True):
         screen = QGuiApplication.primaryScreen()
         geometry = QRect(screen.geometry()) if screen else QRect(0, 0, 1920, 1080)
         dpr = float(screen.devicePixelRatio()) if screen else 1.0
-        path = system_wallpaper_path()
+        path = "" if is_solid_wallpaper() else system_wallpaper_path()
         image = _load_wallpaper_image(path, geometry, dpr)
         super().__init__(image, geometry, dpr, datetime.now(), dynamic=False, fps=0,
                          parent=parent)
@@ -754,6 +849,7 @@ class WallpaperSource(DesktopSource):
 
     @property
     def wallpaper_path(self) -> str:
+        """Path of the current picture wallpaper (empty for a solid colour)."""
         return self._wallpaper_path
 
     # Wallpaper mode is deliberately static: never start screen sampling even
@@ -776,7 +872,7 @@ class WallpaperSource(DesktopSource):
         if not force and state == self._wallpaper_state:
             return False
 
-        path = system_wallpaper_path()
+        path = "" if is_solid_wallpaper() else system_wallpaper_path()
         image = _load_wallpaper_image(path, geometry, dpr)
         if image is None or image.isNull():
             # Keep the previous frame during transient transcoding failures.
@@ -816,12 +912,13 @@ class WallpaperSource(DesktopSource):
         if self._watcher is None:
             return
         wanted: set[str] = set()
-        for path in (self._wallpaper_path, self._transcoded_path()):
-            if not path:
-                continue
-            candidate = Path(path)
-            wanted.add(str(candidate))
-            wanted.add(str(candidate.parent))
+        if not is_solid_wallpaper():
+            for path in (self._wallpaper_path, self._transcoded_path()):
+                if not path:
+                    continue
+                candidate = Path(path)
+                wanted.add(str(candidate))
+                wanted.add(str(candidate.parent))
         current = set(self._watcher.files()) | set(self._watcher.directories())
         stale = current - wanted
         if stale:

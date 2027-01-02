@@ -182,7 +182,7 @@ def test_gallery_cards_blur_the_hero(app):
     import importlib.util
     from pathlib import Path
 
-    gallery_main = Path(__file__).resolve().parents[1] / "gallery" / "main.py"
+    gallery_main = Path(__file__).resolve().parents[1] / "gallery" / "gallery.py"
     spec = importlib.util.spec_from_file_location(
         "bubble_gallery_main_for_test", gallery_main
     )
@@ -195,8 +195,8 @@ def test_gallery_cards_blur_the_hero(app):
         assert banner.cards()
         for card in banner.cards():
             assert isinstance(card, gallery.LinkCard)
-            assert isinstance(card, gallery.GalleryCard)
-            assert isinstance(card, gallery.GlassPanel)
+            assert isinstance(card, gallery.GeneralCard)
+            assert isinstance(card, GlassPanel)
             assert card.default_item == "card"
             assert card.glass_enabled()
             assert card.blurSource() is banner

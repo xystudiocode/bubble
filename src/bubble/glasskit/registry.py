@@ -1,16 +1,16 @@
 """Named glass configurations: the data behind every glass material.
 
-This module holds **only data**: named configurations (:class:`BackdropConfig`)
+This module holds only data: named configurations (:class:`BackdropConfig`)
 made of named items, plus the current light/dark mode.  Painting stays in
-:mod:`bubble.glasskit.glass` (the ``GlassBackdrop`` *widget* and friends); a
+:mod:`glasskit.glass` (the ``GlassBackdrop`` widget and friends); a
 configuration is not a widget.
 
 A configuration item stores a :class:`~.settings.FrostStyle`.  Item names are
 free (``addItem`` accepts any name), but two suffixes carry meaning for the
 built-in ones:
 
-* ``bg_*`` / ``sidebar_*`` -- the whole-window content material and the
-  sidebar / titlebar material;
+* ``bg_*`` / ``sidebar_*`` -- whole-window content material and the sidebar /
+  title-bar material;
 * ``_dark`` / ``_light`` -- the variant used in that theme.
 
 :meth:`BackdropConfig.getItem` resolves a *base* name (``"bg"``) for the
@@ -19,16 +19,17 @@ configuration.  An explicit variant name (``"bg_dark"``) is looked up as-is.
 The fallback chain never crosses kinds: a missing ``bg`` item never borrows a
 ``sidebar`` material.
 
-The library ships one registry, ``bubble.glasskit.config.backdrop``.  Create a
-nested one only for tests or for a completely separate glass theme::
+The library ships one registry, ``glasskit.backdrop`` (the instance exported by
+the package).  Create a nested one only for tests or for a completely separate
+glass theme::
 
-    from bubble.glasskit import backdrop
+    from glasskit import backdrop
 
-    backdrop.normal.getItem("bg")          # 当前模式的背景玻璃
-    backdrop.thin.setItem("bg_light", ...)  # 内置配置可读写
+    backdrop.normal.getItem("bg")           # current mode's background glass
+    backdrop.thin.setItem("bg_light", ...)  # built-in configs are read-write
     backdrop.copyConfig("normal", "acrylic")
-    backdrop.useConfig("thin")             # 全局切换，已打开窗口立即刷新
-    backdrop.useConfig(None)               # 不用玻璃材质（窗口级玻璃关闭）
+    backdrop.useConfig("thin")              # switch all live surfaces
+    backdrop.useConfig(None)                # no default glass material
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ _FALLBACK_NAME = "normal"
 
 
 def _other(mode: str) -> str:
+    """Return the opposite theme mode."""
     return LIGHT if mode == DARK else DARK
 
 
@@ -60,19 +62,22 @@ def split_variant(item_name: str) -> tuple[str, str] | None:
 
 
 def _check_name(value, what: str) -> str:
+    """Validate and trim a configuration or item name."""
     if not isinstance(value, str):
-        raise TypeError(f"Name {what} must str, got {type(value).__name__}/")
+        raise TypeError(f"Name {what} must be str, got {type(value).__name__}")
     name = value.strip()
     if not name:
-        raise ValueError(f"Name is None.")
+        raise ValueError("Name cannot be empty")
     return name
 
 
 def _check_style(config_name: str, item_name: str, value) -> FrostStyle:
+    """Validate that a configuration item stores a ``FrostStyle``."""
     if not isinstance(value, FrostStyle):
         raise TypeError(
-            f"Config item {config_name!r}/{item_name!r} must be FrostStyle，"
-            f"Got {type(value).__name__}")
+            f"Config item {config_name!r}/{item_name!r} must be FrostStyle, "
+            f"got {type(value).__name__}"
+        )
     return value
 
 
@@ -81,8 +86,8 @@ class BackdropConfig:
 
     Instances belong to a :class:`Backdrop` (``config.owner``), which owns the
     current mode and the ``normal`` fallback configuration.  Built-in
-    ``normal`` / ``thin`` configurations are read-write: tune them in place or
-    build independent copies with :meth:`Backdrop.copyConfig`.
+    configurations are read-write: tune them in place or build independent
+    copies with :meth:`Backdrop.copyConfig`.
     """
 
     def __init__(self, owner: "Backdrop", name: str,
@@ -94,7 +99,6 @@ class BackdropConfig:
             key = _check_name(item_name, "item")
             self._items[key] = _check_style(name, key, value)
 
-    # -- identity ---------------------------------------------------------
     @property
     def name(self) -> str:
         """Configuration name (``"normal"`` / ``"thin"`` / a custom one)."""
@@ -121,7 +125,7 @@ class BackdropConfig:
         4. the same three steps in the ``normal`` configuration.
 
         A name that already carries ``_dark`` / ``_light`` is looked up
-        verbatim (step 1 and 4 only), so it never switches modes.
+        verbatim, so it never switches modes.
         """
         name = _check_name(item_name, "item")
         variant = split_variant(name)
@@ -136,9 +140,11 @@ class BackdropConfig:
                 style = config._items.get(key)
                 if style is not None:
                     return style
-        available = ", ".join(self._items) or "（空）"
+        available = ", ".join(self._items) or "(empty)"
         raise KeyError(
- f"Configuration {self._name!r} has no item {item_name!r} (currently available: {available})")
+            f"Configuration {self._name!r} has no item {item_name!r} "
+            f"(currently available: {available})"
+        )
 
     def addItem(self, item_name: str, value: FrostStyle) -> FrostStyle:
         """Register a new item.  Raises ``ValueError`` if the name exists."""
@@ -146,7 +152,9 @@ class BackdropConfig:
         style = _check_style(self._name, name, value)
         if name in self._items:
             raise ValueError(
-    f"Configuration {self._name!r} already has item {name!r}; use setItem() to overwrite")
+                f"Configuration {self._name!r} already has item {name!r}; "
+                "use setItem() to overwrite"
+            )
         self._items[name] = style
         self._owner._notify("item")
         return style
@@ -184,8 +192,9 @@ class BackdropConfig:
     def copy(self, name: str) -> "BackdropConfig":
         """Deep-copy this configuration under ``name`` (not registered)."""
         return BackdropConfig(
-            self._owner, _check_name(name, "配置"),
-            {item_name: style.copy() for item_name, style in self._items.items()})
+            self._owner, _check_name(name, "config"),
+            {item_name: style.copy() for item_name, style in self._items.items()},
+        )
 
     def __contains__(self, item_name) -> bool:
         return self.hasItem(item_name)
@@ -196,7 +205,6 @@ class BackdropConfig:
     def __iter__(self) -> Iterator[str]:
         return iter(self._items)
 
-    # -- helpers ----------------------------------------------------------
     def _chain(self) -> tuple["BackdropConfig", ...]:
         """This configuration followed by the ``normal`` fallback."""
         fallback = self._owner.normalConfig
@@ -208,16 +216,15 @@ class Backdrop:
 
     ``normal`` always exists and doubles as the fallback for every other
     configuration.  ``useConfig()`` selects the default configuration used by
-    surfaces that do not pin one (navigation views, content cards, flyouts).
+    surfaces that do not pin one.
     """
 
     def __init__(self, *, dark: bool = True) -> None:
         self._dark = bool(dark)
         self._configs: dict[str, BackdropConfig] = {}
         self._listeners: list[Callable[[str], None]] = []
-        self._default: BackdropConfig = self.addConfig(_FALLBACK_NAME)
+        self._default: BackdropConfig | None = self.addConfig(_FALLBACK_NAME)
 
-    # -- mode -------------------------------------------------------------
     @property
     def mode(self) -> str:
         """Current glass mode: ``"dark"`` or ``"light"``."""
@@ -236,19 +243,20 @@ class Backdrop:
         self._notify("theme")
         return True
 
-    # -- configurations ---------------------------------------------------
     def getConfig(self, name: str) -> BackdropConfig:
         """Return the named configuration.  Unknown names raise ``KeyError``."""
-        key = _check_name(name, "配置")
+        key = _check_name(name, "config")
         try:
             return self._configs[key]
         except KeyError:
-            available = ", ".join(self._configs) or "（空）"
-            raise KeyError(f"Unknown glass configuration {key!r} (available: {available})") from None
+            available = ", ".join(self._configs) or "(empty)"
+            raise KeyError(
+                f"Unknown glass configuration {key!r} (available: {available})"
+            ) from None
 
     def addConfig(self, name: str) -> BackdropConfig:
         """Create an empty configuration.  Duplicate names raise ``ValueError``."""
-        key = _check_name(name, "Config")
+        key = _check_name(name, "config")
         if key in self._configs:
             raise ValueError(f"Glass configuration {key!r} already exists")
         config = BackdropConfig(self, key)
@@ -264,7 +272,7 @@ class Backdrop:
         fallback chain still points at the real ``normal`` configuration.
         """
         source = self._resolve(old_name)
-        key = _check_name(new_name, "Config")
+        key = _check_name(new_name, "config")
         if key in self._configs:
             raise ValueError(f"Glass configuration {key!r} already exists")
         config = source.copy(key)
@@ -281,8 +289,8 @@ class Backdrop:
         """Configuration currently used as the global default.
 
         ``None`` means "no glass material": :meth:`useConfig` was called with
-        ``None``, so surfaces that follow the default switch window-level glass
-        off.  Use :attr:`materialConfig` when a widget still needs a material.
+        ``None``.  Use :attr:`materialConfig` when a widget still needs a
+        material.
         """
         return self._default
 
@@ -295,21 +303,17 @@ class Backdrop:
     def materialConfig(self) -> BackdropConfig:
         """Configuration used to resolve a material while glass is off.
 
-        With ``useConfig(None)`` the default is ``None`` (window-level glass is
-        off), but glass widgets still have to paint *something*; they resolve
-        their items against ``normal`` instead of failing.
+        With ``useConfig(None)`` the default is ``None``, but glass widgets
+        still have to paint something; they resolve their items against
+        ``normal`` instead of failing.
         """
         return self._default if self._default is not None else self.normalConfig
 
     def useConfig(self, config) -> "BackdropConfig | None":
-        """Make ``config`` (name or object) the global default configuration.
+        """Make ``config`` (name, object or ``None``) the global default.
 
-        ``useConfig(None)`` means "no glass material": the default becomes
-        ``None`` and windows / navigation views that follow it switch their
-        window-level glass off (they reopen when a real configuration is used
-        again).  Pass a name / :class:`BackdropConfig` to select a glass
-        configuration.  All live glass surfaces are refreshed; use
-        ``TitleBarWindow.setGlassBackdrop()`` afterwards to pin a window.
+        ``useConfig(None)`` means "no default glass material".  All listeners
+        are notified so live surfaces can refresh.
         """
         resolved = None if config is None else self._resolve(config)
         if self._default is resolved:
@@ -325,10 +329,11 @@ class Backdrop:
         try:
             return self._configs[name]
         except KeyError:
-            available = ", ".join(self._configs) or "（空）"
+            available = ", ".join(self._configs) or "(empty)"
             raise AttributeError(
                 f"{type(self).__name__} has no glass config {name!r}"
-                f" (available: {available})") from None
+                f" (available: {available})"
+            ) from None
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         default = None if self._default is None else self._default.name
@@ -345,7 +350,7 @@ class Backdrop:
         callables so this module never depends on a Qt application instance.
         """
         if not callable(callback):
-            raise TypeError("listener 必须是可调用对象")
+            raise TypeError("listener must be callable")
         self._listeners.append(callback)
 
         def unsubscribe() -> None:
@@ -357,20 +362,25 @@ class Backdrop:
         return unsubscribe
 
     def _resolve(self, value) -> BackdropConfig:
+        """Resolve a name or configuration object owned by this registry."""
         if isinstance(value, BackdropConfig):
             if value.owner is not self:
-                raise ValueError('This glass configuration belongs to another Backdrop and cannot be used here')
+                raise ValueError(
+                    "This glass configuration belongs to another Backdrop and "
+                    "cannot be used here"
+                )
             return value
         return self.getConfig(value)
 
     def _notify(self, reason: str) -> None:
+        """Notify listeners, isolating failures from configuration state."""
         for callback in tuple(self._listeners):
             try:
                 callback(reason)
             except RuntimeError:
-                # Qt object 已销毁：刷新失败不影响配置本身。
+                # A Qt object was already destroyed; refreshing it is optional.
                 continue
-            except Exception:  # pragma: no cover - 监听器里的意外错误
+            except Exception:  # pragma: no cover - unexpected listener error
                 traceback.print_exc()
 
 

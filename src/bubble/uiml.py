@@ -8,7 +8,7 @@
 import uiml
 import os
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QLayout
+from PySide6.QtWidgets import QLayout, QVBoxLayout
 
 from .i18n import i18nManager
 
@@ -19,7 +19,6 @@ from .icon import FontIcon
 from .color_manager import ColorModeManager
 from .glasskit.config import backdrop
 
-from dataclasses import dataclass
 from typing import Any
 
 __all__ = [
@@ -147,7 +146,7 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
         headericon = ui_data.get('headerIcon', None)
 
         if isinstance(headericon, list):
-            show_headericon = widget_parser(headericon[0], namespace, additional_value)['content']
+            show_headericon = uiml.widget_parser_chain.run(headericon[0], namespace, additional_value)['content']
         elif isinstance(headericon, str):
             show_headericon = FontIcon(headericon, size=20)
 
@@ -159,12 +158,9 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
         if len(right_layout) > 1 :
             raise uiml.UIMLException(f'The component "bubble::Expander.rightLayout" must have zero or one child component')
         elif len(right_layout) == 1:
-            if right_layout[0]['type'] != 'layout':
-                raise uiml.UIMLException(f'The child component type of "bubble::Expander.rightLayout" must be "uiml::layout"')
-
-            right_layout_window = uiml.UIMLLayout(uiml.compile_ui(right_layout[0], namespace, additional_value)).show() # 编译ui
+            right_layout_window = uiml.UIMLLayout(uiml.compile_ui(right_layout[0], namespace, additional_value)) # 编译ui
         elif len(right_layout) == 0:
-            right_layout_window = None
+            right_layout_window = uiml.UIMLLayout({})
 
         expanded_layout = ui_data.get('ExpandedLayouts', [])
         expanded_line = [] # 展开列表
@@ -172,31 +168,44 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
             if item.get('type') == 'ExpandedItem':
                 if len(item.get('content', [])) != 2:
                     raise uiml.UIMLException(f'The component "bubble::Expander.ExpandedLayouts.ExpandedItem" must have two child components')
-                left_item = uiml.UIMLLayout(uiml.compile_ui(item['content'][0], namespace, additional_value)).show() # 编译左侧菜单
-                right_item = uiml.UIMLLayout(uiml.compile_ui(item['content'][1], namespace, additional_value)).show() # 编译右侧菜单
-                expanded_line.append(create_expander_row(left_item, right_item, press_command=item.get('pressed', None)))
+                left_item = uiml.UIMLLayout(uiml.compile_ui(item['content'][0], namespace, additional_value)) # 编译左侧菜单
+                right_item = uiml.UIMLLayout(uiml.compile_ui(item['content'][1], namespace, additional_value)) # 编译右侧菜单
+                expanded_line.append({
+                    'name': item.get('name'),
+                    'type': 'expanded',
+                    'left': left_item,
+                    'right': right_item,
+                    'pressed': item.get('pressed', None)
+                })
             elif item.get('type') == 'layout':
                 pressed = item.get('pressed', None)
-                layout = uiml.UIMLLayout(uiml.compile_ui(item, namespace, additional_value)).show() # 编译ui
+                layout = uiml.UIMLLayout(uiml.compile_ui(item, namespace, additional_value)) # 编译ui
 
                 if pressed:
-                    expanded_line.append(PressableRow(layout, pressed))
+                    expanded_line.append({
+                        'name': item.get('name'), 
+                        'type': 'layout',
+                        'widget': PressableRow(on_click=pressed),
+                        'content': layout
+                    })
                 else:
-                    expanded_line.append(layout)
+                    expanded_line.append(layout.list)
             else:
                 raise uiml.UIMLException(f'The child component type of "bubble::Expander.ExpandedLayouts" must be "uiml::layout" or "bubble::Expander.ExpandedLayouts.ExpandedItem"') # 特殊布局必须是 layout
 
         return {
             'name': ui_data.get('name'), 
-            'content': Expander(
+            'widget': Expander(
                 title=show_headericon, 
                 subtitle=header, 
                 description=description,
-                right_layout=right_layout_window, 
-                layouts=expanded_line,
+                # right_layout=right_layout_window, 
+                # layouts=expanded_line,
                 expanded=ui_data.get('expanded', False), 
                 duration=ui_data.get('duration', 250), 
-            )
+            ),
+            'right_layout': right_layout_window,
+            'content': expanded_line
         }
     elif ui_data['type'] == 'bubble::PressableLayout': # 按下布局
         pressed = ui_data.get('pressed', None)
@@ -205,12 +214,17 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
         if len(content) > 1:
             raise uiml.UIMLException(f'The component "bubble::PressableRow" must have zero or one child component')
         elif len(content) == 1:
-            if content[0]['type'] != 'layout':
-                raise uiml.UIMLException(f'The child component type of "bubble::PressableRow" must be "uiml::layout"')
-            layout = uiml.UIMLLayout(uiml.compile_ui(content[0], namespace, additional_value)).show() # 编译ui
+            layout = uiml.UIMLLayout(uiml.compile_ui(content[0], namespace, additional_value)) # 编译ui
             return {
                 'name': ui_data.get('name'), 
-                'content': PressableRow(layout, pressed)
+                'widget': PressableRow(on_click=pressed),
+                'content': layout
+            }
+        else: # = 0
+            return {
+                'name': ui_data.get('name'), 
+                'widget': PressableRow(on_click=pressed),
+                'content': uiml.UIMLLayout({})
             }
     elif ui_data['type'] == 'bubble::fonticon':
         widget = FontIcon(uiml.replacer_chain.run(ui_data.get('glyph', '')), size=ui_data.get('size', 14), color=ui_data.get('color', None))
@@ -220,20 +234,19 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
             'content': widget
         }
     elif ui_data['type'] == 'bubble::Card':
-        _move_content(ui_data)
-
-        layout = ui_data.get('layout', '')
+        layout = ui_data.get('content', '')
 
         if len(layout) > 1:
             raise uiml.UIMLException(f'The component "bubble::Card.layout" must have zero or one child component')
         elif len(layout) == 1:
-            if layout[0]['type'] != 'layout':
-                raise uiml.UIMLException(f'The child component type of "bubble::Card" must be "uiml::layout"') # 特殊布局必须是 layout
-            show_layout = uiml.UIMLLayout(uiml.compile_ui(layout[0], namespace, additional_value)).show() # 编译ui
+            show_layout = uiml.UIMLLayout(uiml.compile_ui(layout[0], namespace, additional_value)) # 编译ui
+        else:
+            show_layout = uiml.UIMLLayout({})
 
         return {
             'name': ui_data.get('name'), 
-            'content': Card(show_layout)
+            'widget': Card(),
+            'content': show_layout
         }
     elif ui_data['type'] == 'bubble::contentCard':
         _move_content(ui_data)
@@ -255,25 +268,22 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
         layout = ui_data.get('rightLayout', [])
 
         if len(layout) > 1 :
-            raise uiml.UIMLException(f'The component "bubble::Expander.rightLayout" must have zero or one child component')
+            raise uiml.UIMLException(f'The component "bubble::contentCard.rightLayout" must have zero or one child component')
         elif len(layout) == 1:
-            if layout[0]['type'] != 'layout':
-                raise uiml.UIMLException(f'The child component type of "bubble::Expander.rightLayout" must be "uiml::layout"')
-
-            layout_window = uiml.UIMLLayout(uiml.compile_ui(layout[0], namespace, additional_value)).show() # 编译ui
+            layout_window = uiml.UIMLLayout(uiml.compile_ui(layout[0], namespace, additional_value)) # 编译ui
         elif len(layout) == 0:
             layout_window = None
 
         return {
             'name': ui_data.get('name'), 
-            'content': ContentCard(
+            'widget': ContentCard(
                 title=show_headericon, 
                 subtitle=header, 
                 description=description, 
                 wrap_threshold=ui_data.get('maxWarp', 475), 
                 no_icon_threshold=ui_data.get('maxNoIcon', 100), 
-                right_layout=layout_window
-            )
+            ),
+            'content': layout_window
         }
     elif ui_data['type'] == 'bubble::toggleSwitch':
         state_text = (ui_data.get('offText', None), ui_data.get('onText', None))
@@ -380,7 +390,6 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
             if len(title_content_list) > 1:
                 raise uiml.UIMLException('The component "bubble::MainWindow.titlebar" must have zero or one child component')
 
-            _add_smart(window.title_bar.custom_layout, uiml.UIMLLayout(uiml.compile_ui(title_content_list[0])).show())
             title = title_content[0]
             titlebar = window.title_bar
     
@@ -393,6 +402,8 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
                 titlebar.removeControls()
 
             titlebar.setControlHeight(title.get('controlHeight', 0))
+        else: # =0
+            title_content_list = []
 
         ui_content = _find_key(ui_data.get('content', []), 'content')
         ui_length = len(ui_content)
@@ -405,20 +416,22 @@ def widget_parser(ui_data: dict[str, Any], namespace=None, additional=None):
             if len(ui_content_list) > 1:
                 raise uiml.UIMLException('The component "bubble::MainWindow.content" must have zero or one child component')
 
-            widget = uiml.UIMLLayout(uiml.compile_ui(ui_content_list[0])).show() # 测试用的，发布先关了
+            widget = uiml.UIMLLayout(uiml.compile_ui(ui_content_list[0]))
+        else:
+            widget = []
 
-            if (ui_content_list[0]['type'] == 'bubble::NavigationView'): # 先判断类型是否是侧边栏，再选择是否合并进 titlebar
-                window.nav = widget
-
-                if (ui_content_list[0].get('titlebarInit', True)):
-                    window.initNavigationView(move_button=ui_content_list[0].get('moveControls', True))
-            else:
-                _add_smart(window.body_layout, widget)
-
-        return {
+        output = {
             'name': ui_data.get('name'),
-            'content': window
+            'widget': window,
+            'titlebarInit': ui_content_list[0].get('titlebarInit', True),
+            'moveControls': ui_content_list[0].get('moveControls', True),
+            'content': widget,
         }
+        if len(title_content_list) != 0:
+            output.update(
+                {'titlebar': uiml.UIMLLayout(uiml.compile_ui(title_content_list[0]))}
+            )
+        return output
     elif ui_data['type'] == 'bubble::NavigationView':
         navigation_view = NavigationView(
             show_pane = ui_data.get('showPane', True),
@@ -476,7 +489,7 @@ class BubbleLayout(uiml.UIMLLayout):
     def __init__(self, list=None):
         super().__init__(list)
 
-    def layout_loader(self, current, part):
+    def layout_loader(self, current, part=None):
         direction = current.get('direction', '').lower()
 
         if direction == 'u':
@@ -494,6 +507,11 @@ class BubbleLayout(uiml.UIMLLayout):
 
         if direction == 'u':
             return list(current.get('inputs', [])) + list(current.get('combos', []))
+        elif isinstance(current.get('widget'), BubbleWindow): # Window类型
+            return super().subelements(current) + [{'name': 'titlebar', 'content': current.get('titlebar', [])}]
+        elif 'left' in current and 'right' in current: # 判断为ExpandedRow
+            return [{'name': 'left', 'content': self.widget_loader(current['left'].list)}, {'name': 'right', 'content': self.layout_loader(current['right'].list)}]
+        
         return super().subelements(current)
     
     def extend_layout(self, list_info):
@@ -515,6 +533,44 @@ class BubbleLayout(uiml.UIMLLayout):
                     widget.setSettingLayout(self._build_layout(content['content']))
                 else:
                     widget._set_item_layout(content['widget'], self._build_layout(content['content']))
+            return widget, 'widget'
+        elif isinstance(widget, ContentCard):
+            widget.set_right_layout(widget_info['content'].show())
+            return widget, 'widget'
+        elif isinstance(widget, BubbleWindow):
+            _add_smart(widget.title_bar.custom_layout, widget_info.get('titlebar', uiml.UIMLLayout({})).show())
+
+            ui_data = widget_info['content'].list
+            if isinstance(ui_data.get('widget'), NavigationView): # 先判断类型是否是侧边栏，再选择是否合并进 titlebar
+                widget.nav = BubbleLayout(ui_data).show()
+
+                if (widget_info.get('titlebarInit', True)):
+                    widget.initNavigationView(move_button=widget_info.get('moveControls', True))
+            else:
+                _add_smart(widget.body_layout, uiml.UIMLLayout(ui_data).show())
+
+            return widget, 'widget'
+        elif isinstance(widget, PressableRow):
+            widget.mount_layout(widget_info.get('content', uiml.UIMLLayout({})).show())
+            return widget, 'widget'
+        elif isinstance(widget, Expander):
+            rows = []
+            for content in widget_info.get('content'):
+                if content.get('type', 'layout') == 'expanded': # ExpandedRow
+                    rows.append(create_expander_row(content['left'].show(), content['right'].show(), press_command=content.get('pressed', None)))
+                elif content.get('type', 'layout') == 'layout':
+                    rows.append(uiml.UIMLLayout(content).show())
+                else:
+                    raise TypeError(f'Invilid Type: {type(content)}, reqiures uiml::layout or EnpandedRow.')
+            right_layout = widget_info['right_layout'].show()
+
+            widget.set_right_layout(right_layout)
+            for obj in rows:
+                widget.add_layout(obj)
+
+            return widget, 'widget'
+        elif isinstance(widget, Card):
+            widget.mount_layout(widget_info['content'].show())
             return widget, 'widget'
 
         if default_i18n is not None:
@@ -611,7 +667,7 @@ def init_window(window_input: uiml.UIMLLayout, manager: ColorModeManager):
     if not isinstance(window, BubbleWindow):
         raise TypeError(f'`init_window` function must use bubble.navigation.BubbleWindow(), got {type(window)}')
 
-    window._manager = manager
+    window.initManager(manager)
     manager.theme_changed.connect(window._on_theme_changed)
     window._apply_color_theme()
 

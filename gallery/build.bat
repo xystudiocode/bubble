@@ -1,0 +1,1 @@
+ nuitka main.py --standalone --include-data-dir=assets/=assets/ --enable-plugin=pyside6

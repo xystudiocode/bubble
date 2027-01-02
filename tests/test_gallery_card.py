@@ -1,10 +1,10 @@
-"""GalleryCard / LinkCard 两层卡片。
+"""GeneralCard / LinkCard 两层卡片。
 
-* GalleryCard 挂载任意 layout，默认没有玻璃：只有圆角底色 + 外阴影；
+* GeneralCard 挂载任意 layout，默认没有玻璃：只有圆角底色 + 外阴影；
   主题用 GalleryCardTheme / dict 自定义（key 为 mode_part_status，如
   light_border_pressed，共 12 项）；addGlassBrush() 才叠玻璃材质。
-* GalleryCard 默认不可点击（clickable=False）：不进入悬浮 / 按下态；
-  LinkCard 只负责把链接卡片的 layout 应用到 GalleryCard，并默认打开
+* GeneralCard 默认不可点击（clickable=False）：不进入悬浮 / 按下态；
+  LinkCard 只负责把链接卡片的 layout 应用到 GeneralCard，并默认打开
   clickable；关掉后不再发 clicked。
 * 首页卡片的 blur_source 是 _HomeBanner 自己（Hero + Hero 下方页面玻璃的
   合成图），模糊底图覆盖卡片全高，不会再在 Hero 底边（卡片 80% 高度线）截断。
@@ -27,6 +27,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bubble.cards import GalleryCardTheme, GeneralCard
+
 _APP = None
 
 
@@ -42,7 +44,7 @@ def gallery(app):
     import importlib.util
     from pathlib import Path
 
-    path = Path(__file__).resolve().parents[1] / "gallery" / "main.py"
+    path = Path(__file__).resolve().parents[1] / "gallery" / "gallery.py"
     spec = importlib.util.spec_from_file_location(
         "bubble_gallery_main_card_test", path
     )
@@ -102,7 +104,7 @@ def test_gallery_card_mounts_any_layout_without_glass(app, gallery):
     layout.setContentsMargins(8, 8, 8, 8)
     label = QLabel("任意内容")
     layout.addWidget(label)
-    card = gallery.GalleryCard(layout)
+    card = GeneralCard(layout)
     try:
         assert card.layout() is layout
         assert card.content_layout is layout
@@ -117,17 +119,17 @@ def test_gallery_card_mounts_any_layout_without_glass(app, gallery):
 
 
 def test_gallery_card_has_soft_outer_shadow(app, gallery):
-    card = gallery.GalleryCard(QVBoxLayout())
+    card = GeneralCard(QVBoxLayout())
     try:
         effect = card.graphicsEffect()
         assert isinstance(effect, QGraphicsDropShadowEffect)
-        assert effect.blurRadius() == pytest.approx(8.0)
+        assert effect.blurRadius() == pytest.approx(GeneralCard.SHADOW_BLUR)
         assert effect.offset() == QPointF(0.0, 4.0)
         color = effect.color()
         assert (color.red(), color.green(), color.blue()) == (0, 0, 0)
         assert 0 < color.alpha() <= 32  # 极淡的黑色
-        # 阴影需要父布局预留的空间：模糊 8 + 向下偏移 4。
-        assert gallery.GalleryCard.SHADOW_MARGIN == 12
+        # 阴影需要父布局预留的空间：模糊 6 + 向下偏移 4。
+        assert GeneralCard.SHADOW_MARGIN == 10
     finally:
         card.deleteLater()
         app.processEvents()
@@ -136,7 +138,7 @@ def test_gallery_card_has_soft_outer_shadow(app, gallery):
 def test_gallery_card_theme_uses_mode_part_status_keys(app, gallery):
     import dataclasses
 
-    names = [field.name for field in dataclasses.fields(gallery.GalleryCardTheme)]
+    names = [field.name for field in dataclasses.fields(GalleryCardTheme)]
     assert names == [
         "light_bg_default", "light_border_default",
         "light_bg_hover", "light_border_hover",
@@ -157,11 +159,11 @@ def test_gallery_card_theme_uses_mode_part_status_keys(app, gallery):
             "dark_bg_hover": "#443322", "dark_border_hover": "#0000fe",
             "dark_bg_pressed": "#554433", "dark_border_pressed": "#0000fd",
         }
-        card = gallery.GalleryCard(QVBoxLayout(), theme=theme)
+        card = GeneralCard(QVBoxLayout(), theme=theme)
         try:
             for name, value in theme.items():
                 assert card.color(name) == QColor(value)
-            assert card.theme() == gallery.GalleryCardTheme(**theme)
+            assert card.theme() == GalleryCardTheme(**theme)
 
             card.resize(120, 60)
             card.show()
@@ -182,7 +184,7 @@ def test_gallery_card_theme_uses_mode_part_status_keys(app, gallery):
             assert image.pixelColor(60, 0) == QColor("#0000ff")
 
             # 传 GalleryCardTheme 也可以；没指定的字段回落该模式的默认主题。
-            card.set_theme(gallery.GalleryCardTheme(
+            card.set_theme(GalleryCardTheme(
                 light_bg_default="#223344", dark_bg_default="#443322"))
             gallery.color_manager.set_dark(False)
             QTest.qWait(20)
@@ -199,10 +201,10 @@ def test_gallery_card_theme_uses_mode_part_status_keys(app, gallery):
             card.set_theme(None)
             gallery.color_manager.set_dark(False)
             QTest.qWait(20)
-            assert card.color("light_bg_default") == QColor("#f5f5f5")
+            assert card.color("light_bg_default") == QColor("#fbfbfb")
             assert card.color("dark_bg_default") == QColor("#2e2e2e")
             image = card.grab().toImage()
-            assert image.pixelColor(60, 40) == QColor("#f5f5f5")
+            assert image.pixelColor(60, 40) == QColor("#fbfbfb")
         finally:
             card.close()
             card.deleteLater()
@@ -213,8 +215,8 @@ def test_gallery_card_theme_uses_mode_part_status_keys(app, gallery):
 
 def test_gallery_card_theme_rejects_old_or_unknown_keys(app, gallery):
     with pytest.raises(TypeError):
-        gallery.GalleryCard(QVBoxLayout(), theme={"bg": "#ffffff"})
-    card = gallery.GalleryCard(QVBoxLayout())
+        GeneralCard(QVBoxLayout(), theme={"bg": "#ffffff"})
+    card = GeneralCard(QVBoxLayout())
     try:
         for key in ("bg", "hover_border", "light_bg"):
             with pytest.raises(KeyError):
@@ -233,7 +235,7 @@ def test_gallery_card_paints_hover_and_pressed_background_and_border(app, galler
             "light_bg_hover": "#303030", "light_border_hover": "#404040",
             "light_bg_pressed": "#505050", "light_border_pressed": "#606060",
         }
-        card = gallery.GalleryCard(QVBoxLayout(), theme=theme, clickable=True)
+        card = GeneralCard(QVBoxLayout(), theme=theme, clickable=True)
         card.resize(120, 60)
         try:
             card.show()
@@ -267,7 +269,7 @@ def test_gallery_card_paints_hover_and_pressed_background_and_border(app, galler
 
 
 def test_gallery_card_tracks_hover_and_pressed_state(app, gallery):
-    card = gallery.GalleryCard(QVBoxLayout(), clickable=True)
+    card = GeneralCard(QVBoxLayout(), clickable=True)
     card.resize(120, 60)
     try:
         card.show()
@@ -305,7 +307,7 @@ def _enter(card):
 
 
 def test_gallery_card_is_not_clickable_by_default(app, gallery):
-    card = gallery.GalleryCard(QVBoxLayout())
+    card = GeneralCard(QVBoxLayout())
     card.resize(120, 60)
     try:
         assert card.is_clickable() is False
@@ -335,7 +337,7 @@ def test_gallery_card_is_not_clickable_by_default(app, gallery):
 
 
 def test_gallery_card_set_clickable_clears_and_restores_states(app, gallery):
-    card = gallery.GalleryCard(QVBoxLayout(), clickable=True)
+    card = GeneralCard(QVBoxLayout(), clickable=True)
     card.resize(120, 60)
     try:
         assert card.is_clickable() is True
@@ -393,7 +395,7 @@ def test_add_glass_brush_adds_glass_and_blur_source(app, gallery):
     host.resize(260, 180)
     source = _HalfBlackWhite(host)
     source.setGeometry(0, 0, 260, 180)
-    card = gallery.GalleryCard(QVBoxLayout(), host)
+    card = GeneralCard(QVBoxLayout(), host)
     card.setGeometry(60, 50, 140, 80)
     try:
         host.show()
@@ -417,7 +419,7 @@ def test_add_glass_brush_adds_glass_and_blur_source(app, gallery):
         assert 60 <= middle.red() <= 195
 
         # addGlassBrush() 无参数：动态取 backdrop 的 card item（随亮 / 暗）。
-        plain_card = gallery.GalleryCard(QVBoxLayout())
+        plain_card = GeneralCard(QVBoxLayout())
         try:
             plain_card.addGlassBrush()
             assert plain_card.glass_enabled()
@@ -436,17 +438,17 @@ def test_link_card_applies_its_layout_to_gallery_card(app, gallery):
     card = gallery.LinkCard(None, "Title", "Content text", external=True)
     try:
         assert isinstance(card, gallery.LinkCard)
-        assert isinstance(card, gallery.GalleryCard)
+        assert isinstance(card, GeneralCard)
         assert card.layout() is card.content_layout
         assert card._title.parentWidget() is card
         assert card._content.parentWidget() is card
-        assert card.title() == "Title"
-        assert card.content() == "Content text"
-        assert card.is_external() and card.external_icon() is not None
-        # LinkCard 默认把 GalleryCard 的 clickable 打开。
+        assert card.title == "Title"
+        assert card.content == "Content text"
+        assert card.external is True and card._external_icon is not None
+        # LinkCard 默认把 GeneralCard 的 clickable 打开。
         assert card.is_clickable() is True
         assert card.cursor().shape() == Qt.CursorShape.PointingHandCursor
-        # LinkCard 默认加回 card 玻璃；外阴影仍来自 GalleryCard。
+        # LinkCard 默认加回 card 玻璃；外阴影仍来自 GeneralCard。
         assert card.glass_enabled()
         assert card.default_item == "card"
         assert card.background_style.blur > 0
@@ -532,10 +534,10 @@ def test_alpha11_test_card_layout_margin_is_compact(app, gallery):
     row = layout.itemAt(0).layout()
     card = row.itemAt(1).widget()
     try:
-        assert isinstance(card, gallery.GalleryCard)
+        assert isinstance(card, GeneralCard)
         margins = card.layout().contentsMargins()
         assert (margins.left(), margins.top(), margins.right(),
-                margins.bottom()) == (8, 4, 8, 4)
+                margins.bottom()) == (4, 0, 4, 2)
     finally:
         card.deleteLater()
         app.processEvents()

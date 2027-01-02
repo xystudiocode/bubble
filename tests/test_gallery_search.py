@@ -1,10 +1,10 @@
 """Gallery 图标卡片的搜索与加载性能回归。
 
-* ``gallery/search.py``：多 token AND、Code/Name/Tags、大小写不敏感、
+* ``bubble.search``：多 token AND、Code/Name/Tags、大小写不敏感、
   保持顺序；预处理后的索引按数据集缓存，换列表 / clear_cache 后重建。
 * ``FlowGrid``：一次 ``add_widgets`` 只重排一次；``set_visible_count``
   隐藏尾部格子复用控件，隐藏格子不占网格高度；宽度变化时重新排布。
-* ``_home_layout``：搜索结果真正按 data 渲染（不再忽略搜索结果）；
+* ``_iconography_layout``：搜索结果真正按 data 渲染（不再忽略搜索结果）；
   搜索复用同一批 IconCard，不销毁重建。
 """
 
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 _APP = None
+SEARCH_KEYS = ["Tags", "Code", "Name"]
 
 
 @pytest.fixture(scope="module")
@@ -39,7 +40,7 @@ def gallery(app):
     import importlib.util
     from pathlib import Path
 
-    path = Path(__file__).resolve().parents[1] / "gallery" / "main.py"
+    path = Path(__file__).resolve().parents[1] / "gallery" / "gallery.py"
     spec = importlib.util.spec_from_file_location(
         "bubble_gallery_main_search_test", path
     )
@@ -76,28 +77,45 @@ def _make_items():
     ]
 
 
+def _iconography_widgets(gallery, layout):
+    """从图标页布局里取出搜索框与图标网格。"""
+    searcher = None
+    flow = None
+    for index in range(layout.count()):
+        widget = layout.itemAt(index).widget()
+        if isinstance(widget, gallery.IconInput):
+            searcher = widget
+        elif widget is not None:
+            found = widget.findChild(gallery.FlowGrid)
+            if found is not None:
+                flow = found
+    assert searcher is not None
+    assert flow is not None
+    return searcher, flow
+
+
 def test_search_matches_code_name_tags_case_insensitively(gallery):
     search = gallery.search
     items = _make_items()
 
-    assert search.search(items, "menu") == [items[0]]
-    assert search.search(items, "E700") == [items[0]]
-    assert search.search(items, "e700") == [items[0]]
-    assert search.search(items, "WIFI") == [items[1]]
-    assert search.search(items, "HAMBURGER") == [items[0]]
+    assert search.search(items, "menu", keys=SEARCH_KEYS) == [items[0]]
+    assert search.search(items, "E700", keys=SEARCH_KEYS) == [items[0]]
+    assert search.search(items, "e700", keys=SEARCH_KEYS) == [items[0]]
+    assert search.search(items, "WIFI", keys=SEARCH_KEYS) == [items[1]]
+    assert search.search(items, "HAMBURGER", keys=SEARCH_KEYS) == [items[0]]
     # 多 token：全部命中才算命中，且顺序保持原始顺序。
-    assert search.search(items, "  nav   hambur ") == [items[0]]
-    assert search.search(items, "symbol e70") == [items[0]]
-    assert search.search(items, "link external") == [items[2]]
-    assert search.search(items, "E7") == [items[0], items[1]]
-    assert search.search(items, "menu e8") == []
-    assert search.search(items, "nomatch") == []
+    assert search.search(items, "  nav   hambur ", keys=SEARCH_KEYS) == [items[0]]
+    assert search.search(items, "symbol e70", keys=SEARCH_KEYS) == [items[0]]
+    assert search.search(items, "link external", keys=SEARCH_KEYS) == [items[2]]
+    assert search.search(items, "E7", keys=SEARCH_KEYS) == [items[0], items[1]]
+    assert search.search(items, "menu e8", keys=SEARCH_KEYS) == []
+    assert search.search(items, "nomatch", keys=SEARCH_KEYS) == []
     # 非 dict 条目、非字符串字段不应抛错。
-    assert search.search(items, "ok") == [items[6]]
-    assert search.search(items, "no code") == [items[5]]
-    # 空查询原样返回全集对象。
-    assert search.search(items, "") is items
-    assert search.search(items, "   ") is items
+    assert search.search(items, "ok", keys=SEARCH_KEYS) == [items[6]]
+    assert search.search(items, "no code", keys=SEARCH_KEYS) == [items[5]]
+    # 空查询返回全集副本。
+    assert search.search(items, "", keys=SEARCH_KEYS) == items
+    assert search.search(items, "   ", keys=SEARCH_KEYS) == items
 
 
 def test_search_index_is_cached_and_rebuilt_for_another_dataset(
@@ -107,35 +125,36 @@ def test_search_index_is_cached_and_rebuilt_for_another_dataset(
     calls = []
     original = search._build_haystacks
 
-    def counting(items):
+    def counting(items, keys):
         calls.append(1)
-        return original(items)
+        return original(items, keys)
 
     monkeypatch.setattr(search, "_build_haystacks", counting)
+    keys = SEARCH_KEYS
     try:
         a = [{"Code": "A1", "Name": "Alpha"}, {"Code": "B2", "Name": "Beta"}]
         b = [{"Code": "C3", "Name": "Gamma"}]
 
-        assert search.search(a, "alpha") == [a[0]]
-        assert search.search(a, "beta") == [a[1]]
-        assert search.search(a, "alph") == [a[0]]
+        assert search.search(a, "alpha", keys=keys) == [a[0]]
+        assert search.search(a, "beta", keys=keys) == [a[1]]
+        assert search.search(a, "alph", keys=keys) == [a[0]]
         assert len(calls) == 1, "同一列表的重复查询不应重复建索引"
 
         # 不同列表对象（即使长度相同）要重建，不能读到旧数据。
-        assert search.search(b, "alpha") == []
-        assert search.search(b, "gamma") == [b[0]]
+        assert search.search(b, "alpha", keys=keys) == []
+        assert search.search(b, "gamma", keys=keys) == [b[0]]
         assert len(calls) == 2
 
         # 原地修改同一列表：clear_cache 后能看到新内容。
         a[0]["Name"] = "Changed"
         search.clear_cache()
-        assert search.search(a, "changed") == [a[0]]
+        assert search.search(a, "changed", keys=keys) == [a[0]]
         assert len(calls) == 3
 
         # tuple 也能走缓存路径（len/身份判断都可用）。
         t = tuple(a)
         search.clear_cache()
-        assert search.search(t, "changed") == [t[0]]
+        assert search.search(t, "changed", keys=keys) == [t[0]]
         assert len(calls) == 4
     finally:
         search.clear_cache()
@@ -237,16 +256,12 @@ def test_home_layout_loads_search_results_and_reuses_cards(
     ]
     monkeypatch.setattr(gallery, "icon_data", fake)
 
-    layout = gallery._home_layout()
-    content = layout.itemAt(1).layout()
-    button = content.itemAt(1).widget()
-    searcher = content.itemAt(2).widget()
-    flow = content.itemAt(3).widget()
-    assert isinstance(button, QPushButton)
+    layout = gallery._iconography_layout()
+    searcher, flow = _iconography_widgets(gallery, layout)
+    assert isinstance(searcher, gallery.IconInput)
     assert isinstance(flow, gallery.FlowGrid)
     try:
-        # 加载全部卡片。
-        button.click()
+        # 图标页构造时已经加载全部卡片。
         assert flow.item_count() == 6
         assert flow.visible_count() == 6
         cards = flow.items()
@@ -257,7 +272,7 @@ def test_home_layout_loads_search_results_and_reuses_cards(
 
         # 搜索：只显示命中的卡片，内容更新为命中项，控件对象不变。
         searcher.setText("menu")
-        expected = gallery.search.search(fake, "menu")
+        expected = gallery.search.search(fake, "menu", keys=SEARCH_KEYS)
         assert [d["Name"] for d in expected] == ["Menu", "ArrowDown", "Search"]
         assert flow.visible_count() == 3
         assert flow.item_count() == 3
@@ -310,21 +325,11 @@ def test_visible_grid_mounts_only_viewport_and_reuses_cards(
     ]
     monkeypatch.setattr(gallery, "icon_data", fake)
 
-    layout = gallery._home_layout()
-    content = layout.itemAt(1).layout()
-    button = content.itemAt(1).widget()
-    searcher = content.itemAt(2).widget()
-    flow = content.itemAt(3).widget()
+    layout = gallery._iconography_layout()
+    searcher, flow = _iconography_widgets(gallery, layout)
     loader = flow._icon_loader
-    scroll = QScrollArea()
-    scroll.setWidgetResizable(True)
-    inner = QWidget()
-    inner.setLayout(layout)
-    scroll.setWidget(inner)
     host = QWidget()
-    host_layout = QVBoxLayout(host)
-    host_layout.setContentsMargins(0, 0, 0, 0)
-    host_layout.addWidget(scroll)
+    host.setLayout(layout)
     host.resize(1000, 600)
     try:
         host.show()
@@ -332,16 +337,22 @@ def test_visible_grid_mounts_only_viewport_and_reuses_cards(
         assert flow.isVisible()
 
         # 200 个结果但只挂载视口附近（含上下预取行）的卡片。
-        button.click()
         QTest.qWait(30)
         assert flow.item_count() == 200
         assert flow.mounted_count() == len(loader.cards())
         assert flow.mounted_count() < 200
-        assert loader.widget_count() < 200
+        # 页面未显示时构造已把全部卡片放进池子；显示后只挂载视口，
+        # 之后滚动 / 搜索 / 改宽都不应再新增控件。
+        initial_widgets = loader.widget_count()
+        assert initial_widgets <= 200
         assert loader.active_slots()[0] == 0
         assert loader.cards()[0].name_label()._text == "Icon000"
 
         # 滚动到底部：只换入底部附近的槽位，池子复用，控件总数有界。
+        scroll = flow.parentWidget()
+        while scroll is not None and not isinstance(scroll, QScrollArea):
+            scroll = scroll.parentWidget()
+        assert scroll is not None
         bar = scroll.verticalScrollBar()
         assert bar.maximum() > 0
         bar.setValue(bar.maximum())
@@ -350,11 +361,11 @@ def test_visible_grid_mounts_only_viewport_and_reuses_cards(
         assert slots_after[0] > 0
         assert slots_after[-1] == 199
         assert any(c.icon_data() in fake[100:] for c in loader.cards())
-        assert loader.widget_count() < 200
+        assert loader.widget_count() == initial_widgets
 
         # 搜索：重置滚动到顶部，只挂载命中的 2 个结果。
         searcher.setText("needle")
-        expected = gallery.search.search(fake, "needle")
+        expected = gallery.search.search(fake, "needle", keys=SEARCH_KEYS)
         assert len(expected) == 2
         assert bar.value() == 0
         assert flow.item_count() == 2
@@ -372,19 +383,19 @@ def test_visible_grid_mounts_only_viewport_and_reuses_cards(
         assert flow.mounted_count() < 200
         assert loader.active_slots()[0] == 0
         assert loader.cards()[0].name_label()._text == "Icon000"
-        assert loader.widget_count() < 200
+        assert loader.widget_count() == initial_widgets
         assert any(id(c) in before_ids for c in loader.cards())
 
-        # 窗口变窄：列数重算，挂载的卡片按新列数重新定位且仍只覆盖视口。
+        # 图标区容器变窄：列数重算，挂载的卡片按新列数重新定位且仍只覆盖视口。
         cols_before = flow.columns()
-        host.resize(700, 600)
+        scroll.setFixedWidth(600)
         QTest.qWait(60)
         cols = flow.columns()
         assert cols < cols_before
         slots = loader.active_slots()
         assert slots[0] == 0
         assert flow.mounted_count() < 200
-        assert loader.widget_count() < 200
+        assert loader.widget_count() == initial_widgets
         step = flow.SIZE + flow.GAP
         for slot, card in zip(slots, loader.cards()):
             assert card.pos() == QPoint((slot % cols) * step,

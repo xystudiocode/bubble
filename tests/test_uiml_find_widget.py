@@ -68,7 +68,7 @@ def test_u_layout_loader_still_returns_the_three_columns():
     assert loaded['combos'] == data['combos']
 
 
-def test_simple_name_and_full_name_are_the_only_two_modes():
+def test_simple_name_and_path_forms():
     data = _tree()
     layout = BubbleLayout(data)
     header_button = data['content'][0]['content'][0]['content']
@@ -78,9 +78,9 @@ def test_simple_name_and_full_name_are_the_only_two_modes():
     assert layout.find_widget('button') is header_button
     # 带点 = 完整名：从根名开始逐段精确匹配。
     assert layout.find_widget('root.body.button') is body_button
-    # 不能只写后半段，也不能跳级。
-    with pytest.raises(KeyError):
-        layout.find_widget('body.button')
+    # uiml>=0.3 允许省略前缀，从任意同名祖先开始逐段匹配。
+    assert layout.find_widget('body.button') is body_button
+    assert layout.find_widget('header.button') is header_button
+    # 但依然不能跳级：root 下面没有直接的 button。
     with pytest.raises(KeyError):
         layout.find_widget('root.button')
-

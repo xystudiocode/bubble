@@ -16,15 +16,27 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import (
+    QObject,Signal,Qt,QEvent
+)
+from PySide6.QtGui import (
+    QColor, QGuiApplication,
+    QPalette
+)
+from PySide6.QtWidgets import (
+    QApplication
+)
+
 import re
 from dataclasses import dataclass
-
-from .QUI import *
+from enum import Enum
+from deprecated import deprecated
 
 __all__ = [
     'DEFAULT_ACCENT', 'WHITE_TEXT', 'BLACK_TEXT', 'DISABLED_ALPHA',
     'change_color_light', 'color_to_hex', 'color_to_rgba', 'ColorModeManager',
-    'windows_is_dark', 'windows_accent_color'
+    'windows_is_dark', 'windows_accent_color', 'ColorOutputTypeEnum', 'merge_alpha',
+    'color_convert'
 ]
 
 DEFAULT_ACCENT = '#7046DC' #: 浅色模式主题色；深色模式由它提亮 20% 得到。
@@ -88,12 +100,54 @@ def change_color_light(color: str | QColor, lighter: float) -> QColor:
 
     return QColor.fromRgbF(red, green, blue, source.alphaF())
 
-def color_to_hex(color: QColor) -> str:
-    return color.name(QColor.HexRgb).lower()
-def color_to_rgba(color: QColor) -> str:
-    return f'rgba({color.red()}, {color.green()}, {color.blue()}, {color.alpha()})'
-def _rgba_value_alpha(color: QColor, alpha: int = DISABLED_ALPHA) -> str:
-    return f'rgba({color.red()}, {color.green()}, {color.blue()}, {int(alpha)})'
+class ColorOutputTypeEnum(Enum):
+    QColorMode=0
+    HEXColorMode=1
+    RGBAColorMode=2
+
+def rgb_to_hex(r: int, g: int, b: int) -> str:
+    """
+    将 RGB 三个 0-255 的整数转换为 HEX 颜色字符串。
+
+    :param r: 红色通道 (0-255)
+    :param g: 绿色通道 (0-255)
+    :param b: 蓝色通道 (0-255)
+    :return: HEX 字符串, 例如 '#FFA500'
+    """
+    # 参数校验
+    for name, val in (('r', r), ('g', g), ('b', b)):
+        if not isinstance(val, int) or not 0 <= val <= 255:
+            raise ValueError(f"{name} must between 0-255, got{val!r}")
+
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+def color_convert(color: QColor, output_type: ColorOutputTypeEnum=ColorOutputTypeEnum.RGBAColorMode) -> str:
+    match output_type:
+        case ColorOutputTypeEnum.RGBAColorMode:
+            return f'rgba({color.red()}, {color.green()}, {color.blue()}, {color.alpha()})'
+        case ColorOutputTypeEnum.HEXColorMode:
+            return color.name(QColor.HexRgb).lower()
+        case ColorOutputTypeEnum.QColorMode:
+            raise ValueError('QColor mode is not supported in this function.')
+        case _:
+            raise ValueError('Invalid color mode (choose from ColorOutputTypeEnum.RGBAColormode, ColorOutputTypeEnum.HexColormode)')
+
+def color_to_hex(color: QColor):
+    return color_convert(color, output_type=ColorOutputTypeEnum.HEXColorMode)
+
+def color_to_rgba(color):
+    return color_convert(color, output_type=ColorOutputTypeEnum.RGBAColorMode)
+
+def merge_alpha(color: QColor, alpha: int = DISABLED_ALPHA, output_type: ColorOutputTypeEnum=ColorOutputTypeEnum.RGBAColorMode) -> str:
+    match output_type:
+        case ColorOutputTypeEnum.RGBAColorMode:
+            return f'rgba({color.red()}, {color.green()}, {color.blue()}, {int(alpha)})'
+        case ColorOutputTypeEnum.HEXColorMode:
+            raise ValueError('Hex color mode is not supported in this function.')
+        case ColorOutputTypeEnum.QColorMode:
+            return QColor(color.red(), color.green(), color.blue(), int(alpha))
+        case _:
+            raise ValueError('Invalid color mode (choose from ColorOutputTypeEnum.RGBAColormode, ColorOutputTypeEnum.QColorMode)')
 
 def _normalize_accent(color: str | QColor) -> str:
     text = color if isinstance(color, QColor) else str(color).strip()
@@ -197,6 +251,8 @@ class ColorPalette:
 
     no_bg_hover: QColor
     no_bg_pressed: QColor
+
+    divider_color: QColor
 
     toggle_off_track: QColor
     toggle_off_border: QColor
@@ -372,7 +428,7 @@ class ColorModeManager(QObject):
         return QColor(self._dark_accent)
 
     @property
-    def accent(self) -> QColor:
+    def accent(self) -> str:
         """当前明暗模式下生效的主题色。"""
         return self._dark_accent if self._dark else self._light_accent
 
@@ -453,6 +509,8 @@ class ColorModeManager(QObject):
             selected_hover   = QColor('#292929')
             selected_pressed = QColor('#2d2d2d')
 
+            divider_color = QColor('#232323')
+
             description = QColor('#cccccc')
         else:
             no_bg_hover   = QColor(0, 0, 0, 16)
@@ -479,6 +537,8 @@ class ColorModeManager(QObject):
             selected         = QColor('#eaeaea')
             selected_hover   = QColor('#ededed')
             selected_pressed = QColor('#eaeaea')
+
+            divider_color = QColor('#eaeaea')
 
             description = QColor('#5c5c5c')
 
@@ -515,6 +575,8 @@ class ColorModeManager(QObject):
             toggle_off_thumb=off_thumb,
             toggle_off_hover=off_hover_track,
             toggle_off_pressed=off_pressed_track,
+
+            divider_color = divider_color,
 
             description_text_color=description
         )
@@ -617,8 +679,8 @@ class ColorModeManager(QObject):
         accent_foreground = color_to_hex(palette.accent_foreground)
         accent_inverse = color_to_hex(palette.accent_inverse_foreground)
         accent_disabled = color_to_rgba(palette.accent_disabled)
-        accent_disabled_foreground = _rgba_value_alpha(palette.accent_foreground)
-        accent_disabled_inverse = _rgba_value_alpha(palette.accent_inverse_foreground)
+        accent_disabled_foreground = merge_alpha(palette.accent_foreground)
+        accent_disabled_inverse = merge_alpha(palette.accent_inverse_foreground)
 
         # hex 类
         accent_bg             = color_to_hex(palette.accent_bg)
@@ -647,6 +709,8 @@ class ColorModeManager(QObject):
         # rgba 类（这两个原本就是 rgba() 字符串，带 alpha）
         no_bg_hover           = color_to_rgba(palette.no_bg_hover)
         no_bg_pressed         = color_to_rgba(palette.no_bg_pressed)
+
+        divider_color         = color_to_rgba(palette.divider_color)
 
         description = color_to_hex(palette.description_text_color)
 
@@ -812,8 +876,8 @@ NavigationView {{
     qproperty-pressedBg: {selected_hover};
     qproperty-textColor: {accent_foreground};
     qproperty-pressedText: {accent_disabled_foreground};
-    qproperty-separatorColor: {_rgba_value_alpha(QColor(accent_foreground), 0x66)};
-    qproperty-dividerColor: {_rgba_value_alpha(QColor(accent_foreground), 0x33)};
+    qproperty-separatorColor: {merge_alpha(QColor(accent_foreground), 0x66)};
+    qproperty-dividerColor: {merge_alpha(QColor(accent_foreground), 0x33)};
     qproperty-indicatorColor: {accent};
     qproperty-indicatorWidth: 2;
     qproperty-indicatorHeight: 16;
@@ -842,7 +906,7 @@ HoverToolTip {{
 }}
 
 _CapsuleScrollBar {{
-    qproperty-barColor: {_rgba_value_alpha(QColor(accent_foreground), 0x66)};
+    qproperty-barColor: {merge_alpha(QColor(accent_foreground), 0x66)};
 }}
 
 QLineEdit {{
@@ -871,9 +935,40 @@ QLineEdit:diabled {{
     background-color: {default_disabled};
 }}
 
-Card {{
+/* ---------- PressableRow（独立挂载）：无边框 / 透明背景，悬浮与按下只改背景 ---------- */
+.PressableRowHover {{
     qproperty-bg_color: {default_hover};
+}}
+
+.PressableRowPressed {{
+    qproperty-bg_color: {default_pressed};
+}}
+
+.ExpanderRowHover {{
+    qproperty-bg_color: {default_hover};
+    qproperty-border_bottom_color: {default_darker_border};
+}}
+
+.ExpanderRowPressed {{
+    qproperty-bg_color: {base_color};
+    qproperty-border_bottom_color: {default_border};
+}}
+
+.ExpanderDivider {{
+    qproperty-color: {divider_color};
+}}
+
+Card {{
+    qproperty-bg_color: {default};
     qproperty-border_color: {default_border}
+}}
+
+.CardSubtitle, .ExpanderSubtitle {{
+    color: {accent_foreground};
+}}
+
+.CardDescription, .ExpanderDescription {{
+    color: {description};
 }}
 
 .DescriptionText {{
@@ -931,6 +1026,10 @@ Card {{
     font-family: "Segoe UI", "Microsoft Yahei UI"; 
     font-size: 68px; 
     font-weight: 600;
+}}
+
+.CodeText {{
+    font-family: "Consolas", "Courier New", Courier, monospace, sans-serif;
 }}
 {_QSS_END}'''
 

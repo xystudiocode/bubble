@@ -1,27 +1,34 @@
-"""Windows "Transparency effects" integration for glasskit.
+"""Windows transparency and Energy Saver integration for glasskit.
 
-Windows exposes the user's *Transparency effects* switch as the DWORD value
-``EnableTransparency`` under::
+Glass must not be painted while either system constraint is active:
 
-    HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize
+* Windows *Transparency effects* are off.  Windows exposes this switch as the
+  DWORD value ``EnableTransparency`` under::
 
-``glasskit`` treats that switch as a hard constraint: while it is off, no glass
-material may be painted and hosts switch to the opaque energy-saving
-configuration instead.
+      HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize
 
-The setting has no usable Qt/Windows broadcast message, so the watcher listens
-to the registry key directly.  ``RegNotifyChangeKeyValue`` signals a Win32 event
-which a small worker thread waits on; changes therefore arrive immediately
-instead of on a polling tick.  A slow periodic re-read runs as a safety net,
-and becomes the only mechanism when the native path is unavailable (other
-platforms, a missing key or a locked-down registry).
+* Windows Energy Saver is active.  On Windows 11 24H2 (build 26100) and later
+  this is reported by the undocumented ``PowerGetEffectiveOverlayScheme``
+  API: the active overlay GUID is the Better Battery / Energy Saver overlay
+  (``{961CC777-2547-4F9D-8174-7D86181B8A7A}``).
 
-The module never writes to the registry; it only reads the value and waits for
+The transparency preference has no usable Qt/Windows broadcast message, so the
+watcher listens to the registry key directly.  ``RegNotifyChangeKeyValue``
+signals a Win32 event which a small worker thread waits on; changes therefore
+arrive immediately instead of on a polling tick.  A slow periodic re-read runs
+as a safety net (and also refreshes the Energy Saver state), and becomes the
+only mechanism when the native path is unavailable (other platforms, a missing
+key or a locked-down registry).
+
+The module never writes to the registry; it only reads values and waits for
 change notifications.
 """
 
 from __future__ import annotations
 
+import atexit
+import ctypes
+import platform
 import sys
 import threading
 from typing import Callable
@@ -34,6 +41,9 @@ WINDOWS_TRANSPARENCY_KEY = (
 )
 #: Registry value name of the Windows transparency preference.
 WINDOWS_TRANSPARENCY_VALUE = "EnableTransparency"
+
+#: Effective overlay GUID used by Windows Energy Saver (Better Battery).
+ENERGY_SAVER_OVERLAY_GUID = "{961CC777-2547-4F9D-8174-7D86181B8A7A}"
 
 #: Polling cadence used when native notifications are unavailable.
 DEFAULT_POLL_INTERVAL_MS = 250
@@ -70,6 +80,71 @@ def read_windows_transparency() -> bool:
         return True
 
 
+def _windows_24h2_or_later() -> bool:
+    """Whether the running Windows build is 24H2 (26100) or later.
+
+    Returns ``False`` on non-Windows platforms.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        return sys.getwindowsversion().build >= 26100
+    except AttributeError:
+        try:
+            return int(platform.version().split(".")[-1]) >= 26100
+        except (ValueError, IndexError):
+            return False
+
+
+class EnergySaverStatusGUID(ctypes.Structure):
+    """Win32 GUID layout used by ``PowerGetEffectiveOverlayScheme``."""
+
+    _fields_ = [
+        ("Data1", ctypes.c_uint32),
+        ("Data2", ctypes.c_uint16),
+        ("Data3", ctypes.c_uint16),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+def EnergySaverStatus2() -> bool:
+    """Return whether Windows Energy Saver is currently active.
+
+    Uses the undocumented ``PowerGetEffectiveOverlayScheme`` API available on
+    Windows 11 24H2 and later.  The function returns ``False`` on older Windows
+    versions, on other platforms, and when the API call fails.  Because the
+    API is undocumented, it may stop working in a future Windows release.
+    """
+    if not _windows_24h2_or_later():
+        return False
+
+    try:
+        powrprof = ctypes.WinDLL("powrprof")
+        get_overlay = powrprof.PowerGetEffectiveOverlayScheme
+        get_overlay.argtypes = [ctypes.POINTER(EnergySaverStatusGUID)]
+        get_overlay.restype = ctypes.c_uint32
+
+        effective_guid = EnergySaverStatusGUID()
+        result = get_overlay(ctypes.byref(effective_guid))
+        if result != 0:
+            return False
+
+        guid_str = (
+            f"{{{effective_guid.Data1:08X}-{effective_guid.Data2:04X}-"
+            f"{effective_guid.Data3:04X}-"
+            f"{''.join(f'{b:02X}' for b in effective_guid.Data4[:2])}-"
+            f"{''.join(f'{b:02X}' for b in effective_guid.Data4[2:])}}}"
+        )
+        return guid_str.upper() == ENERGY_SAVER_OVERLAY_GUID.upper()
+    except Exception:
+        return False
+
+
+def energy_saver_active() -> bool:
+    """Return whether Windows Energy Saver is active (alias of the API probe)."""
+    return EnergySaverStatus2()
+
+
 class _RegistryNotifyThread(QThread):
     """Wait for ``RegNotifyChangeKeyValue`` on the transparency key.
 
@@ -89,10 +164,12 @@ class _RegistryNotifyThread(QThread):
 
     @property
     def event_handle(self) -> int | None:
+        """Native Win32 event handle, if the thread has created one."""
         return self._event
 
     @property
     def armed(self) -> bool:
+        """Whether the change notification is currently armed."""
         return self._armed
 
     def wait_ready(self, timeout: float = 2.0) -> bool:
@@ -101,7 +178,6 @@ class _RegistryNotifyThread(QThread):
 
     def run(self) -> None:  # noqa: D401 - QThread entry point
         try:
-            import ctypes
             import ctypes.wintypes as wt
 
             advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -135,12 +211,12 @@ class _RegistryNotifyThread(QThread):
                 ctypes.byref(hkey),
             )
             if result != 0:
-                raise OSError(result, "RegOpenKeyExW Failed.")
+                raise OSError(result, "RegOpenKeyExW failed")
 
             event = kernel32.CreateEventW(None, False, False, None)
             if not event:
                 advapi32.RegCloseKey(hkey)
-                raise OSError(ctypes.get_last_error(), "CreateEventW Failed.")
+                raise OSError(ctypes.get_last_error(), "CreateEventW failed")
 
             self._event = int(event)
             try:
@@ -153,7 +229,7 @@ class _RegistryNotifyThread(QThread):
                         True,
                     )
                     if result != 0:
-                        raise OSError(result, "RegNotifyChangeKeyValue Failed.")
+                        raise OSError(result, "RegNotifyChangeKeyValue failed")
                     self._armed = True
                     self._ready.set()
 
@@ -166,7 +242,7 @@ class _RegistryNotifyThread(QThread):
                             self.notification.emit()
                             break
                         if wait != _WAIT_TIMEOUT:
-                            raise OSError(wait, "WaitForSingleObject Failed.")
+                            raise OSError(wait, "WaitForSingleObject failed")
             finally:
                 self._armed = False
                 self._ready.set()
@@ -189,6 +265,7 @@ class _RegistryChangeMonitor(QObject):
 
     @property
     def active(self) -> bool:
+        """Whether the notification worker is running and armed."""
         return bool(
             self._thread is not None
             and self._thread.isRunning()
@@ -197,7 +274,7 @@ class _RegistryChangeMonitor(QObject):
 
     @property
     def event_handle(self) -> int | None:
-        """Win32 event handle (used by diagnostics and the test-suite)."""
+        """Win32 event handle (used by diagnostics and the test suite)."""
         thread = self._thread
         return thread.event_handle if thread is not None else None
 
@@ -226,22 +303,32 @@ class _RegistryChangeMonitor(QObject):
         return True
 
     def stop(self) -> None:
+        """Stop the notification worker and release its native handles."""
         thread, self._thread = self._thread, None
-        if thread is not None:
-            thread.requestInterruption()
-            thread.wait(1500)
+        if thread is None:
+            return
+        thread.requestInterruption()
+        if thread.wait(1500):
             thread.deleteLater()
+            return
+        # Never destroy a QThread while it is still running.  Detach it from
+        # this monitor and let it delete itself once the loop has exited.
+        thread.setParent(None)
+        thread.finished.connect(thread.deleteLater)
 
 
 class TransparencyEffectsWatcher(QObject):
-    """Watch the Windows *Transparency effects* preference in real time.
+    """Watch the Windows transparency preference and Energy Saver state.
 
-    ``transparencyChanged`` carries the new boolean state (``True`` means
-    transparency is on).  The watcher reads the registry once on construction,
-    so :attr:`enabled` is always a usable value even before the first signal.
+    ``transparencyChanged`` carries the effective glass state: ``True`` only
+    when Windows transparency is on and Energy Saver is not active.  The
+    watcher reads both sources once on construction, so :attr:`enabled` is
+    always a usable value even before the first signal.
 
-    ``reader`` and ``native`` exist for tests and for embedding: a custom
-    reader implies polling unless ``native=True`` is passed explicitly.
+    ``reader`` and ``energy_saver_reader`` exist for tests and for embedding.
+    A custom ``reader`` implies polling unless ``native=True`` is passed
+    explicitly.  Energy Saver is always checked by polling because it is
+    reported by a power API rather than a registry notification.
     """
 
     transparencyChanged = Signal(bool)
@@ -252,6 +339,7 @@ class TransparencyEffectsWatcher(QObject):
         parent: QObject | None = None,
         *,
         reader: Callable[[], bool] | None = None,
+        energy_saver_reader: Callable[[], bool] | None = None,
         poll_interval_ms: int = DEFAULT_POLL_INTERVAL_MS,
         safety_poll_interval_ms: int = DEFAULT_SAFETY_POLL_INTERVAL_MS,
         native: bool | None = None,
@@ -259,8 +347,21 @@ class TransparencyEffectsWatcher(QObject):
     ) -> None:
         super().__init__(parent)
         self._reader = reader if reader is not None else read_windows_transparency
-        initial = self._read()
-        self._enabled = True if initial is None else initial
+        self._energy_reader = (
+            energy_saver_reader if energy_saver_reader is not None
+            else EnergySaverStatus2
+        )
+        self._transparency = True
+        initial = self._read_transparency()
+        if initial is not None:
+            self._transparency = initial
+        initial_energy = self._read_energy_saver()
+        if initial_energy is not None:
+            self._energy_saver = initial_energy
+        else:
+            self._energy_saver = False
+        self._enabled = self._transparency and not self._energy_saver
+
         self._poll_interval_ms = max(1, int(poll_interval_ms))
         self._safety_poll_interval_ms = max(
             self._poll_interval_ms, int(safety_poll_interval_ms)
@@ -288,11 +389,20 @@ class TransparencyEffectsWatcher(QObject):
         if autostart:
             self.start()
 
-    # -- public state ------------------------------------------------------
     @property
     def enabled(self) -> bool:
-        """Whether Windows transparency effects are currently on."""
+        """Whether glass is allowed: transparency on and Energy Saver off."""
         return self._enabled
+
+    @property
+    def transparency_enabled(self) -> bool:
+        """Raw Windows *Transparency effects* state."""
+        return self._transparency
+
+    @property
+    def energy_saver_active(self) -> bool:
+        """Raw Windows Energy Saver state."""
+        return self._energy_saver
 
     @property
     def native_active(self) -> bool:
@@ -304,7 +414,6 @@ class TransparencyEffectsWatcher(QObject):
         """Win32 event handle backing native notifications, for diagnostics."""
         return self._native.event_handle if self._native is not None else None
 
-    # -- lifecycle ---------------------------------------------------------
     def start(self) -> None:
         """Start watching.  Idempotent."""
         if self._started:
@@ -312,8 +421,13 @@ class TransparencyEffectsWatcher(QObject):
         self._started = True
         self.refresh()
 
-        # On non-Windows the default reader is a constant; nothing to watch.
-        if sys.platform != "win32" and self._reader is read_windows_transparency:
+        # On non-Windows with both default readers the values are constants;
+        # there is nothing to watch.
+        if (
+            sys.platform != "win32"
+            and self._reader is read_windows_transparency
+            and self._energy_reader is EnergySaverStatus2
+        ):
             return
 
         native_ready = False
@@ -326,35 +440,55 @@ class TransparencyEffectsWatcher(QObject):
         self._timer.start()
 
     def stop(self) -> None:
-        """Stop watching and release the registry + event handles.  Idempotent."""
+        """Stop watching and release the registry and event handles.
+
+        Idempotent.
+        """
         self._started = False
         self._timer.stop()
         if self._native is not None:
             self._native.stop()
 
     def refresh(self) -> bool:
-        """Re-read the preference and emit only when it actually changed."""
-        value = self._read()
-        if value is None or value == self._enabled:
+        """Re-read both sources and emit only when the effective state changed."""
+        transparency = self._read_transparency()
+        if transparency is not None:
+            self._transparency = transparency
+        energy = self._read_energy_saver()
+        if energy is not None:
+            self._energy_saver = energy
+        effective = self._transparency and not self._energy_saver
+        if effective == self._enabled:
             return False
-        self._enabled = value
-        self.transparencyChanged.emit(value)
+        self._enabled = effective
+        self.transparencyChanged.emit(effective)
         return True
 
-    # -- internals ---------------------------------------------------------
-    def _read(self) -> bool | None:
+    def _read_transparency(self) -> bool | None:
+        """Read the transparency switch, keeping the last value on failure."""
         try:
-            return bool(self._reader())
+            value = self._reader()
+            if value is None:
+                return None
+            return bool(value)
         except Exception:
-            # A transient read failure must not flip the mode; keep the last
-            # known value and try again on the next poll/notification.
+            return None
+
+    def _read_energy_saver(self) -> bool | None:
+        """Read Energy Saver, keeping the last value on failure."""
+        try:
+            value = self._energy_reader()
+            if value is None:
+                return None
+            return bool(value)
+        except Exception:
             return None
 
     def _on_native_failed(self, message: str) -> None:
+        """Report a native failure and fall back to polling."""
         self.errorOccurred.emit(message)
         if self._native is not None:
             self._native.stop()
-        # Fall back to polling so the preference is still followed.
         self._timer.setInterval(self._poll_interval_ms)
         if self._started:
             self._timer.start()
@@ -366,9 +500,8 @@ _SHARED_WATCHER: TransparencyEffectsWatcher | None = None
 def shared_transparency_watcher() -> TransparencyEffectsWatcher:
     """Return the process-wide watcher.
 
-    The transparency preference is per user, not per window, so every glass
-    surface shares one registry monitor.  The watcher lives until the
-    application quits.
+    The system preference is per user, not per window, so every glass surface
+    shares one monitor.  The watcher lives until the application quits.
     """
     global _SHARED_WATCHER
     watcher = _SHARED_WATCHER
@@ -386,6 +519,43 @@ def shared_transparency_watcher() -> TransparencyEffectsWatcher:
     return watcher
 
 
+def _stop_shared_watcher() -> None:
+    """Stop the process-wide watcher during interpreter shutdown."""
+    watcher = _SHARED_WATCHER
+    if watcher is None:
+        return
+    try:
+        import shiboken6
+
+        if not shiboken6.isValid(watcher):
+            return
+    except Exception:
+        pass
+    try:
+        watcher.stop()
+    except RuntimeError:
+        pass
+
+
+atexit.register(_stop_shared_watcher)
+
+
 def system_transparency_enabled() -> bool:
-    """Return the shared watcher's current state (Windows transparency on/off)."""
+    """Return the shared watcher's effective glass permission."""
     return shared_transparency_watcher().enabled
+
+
+__all__ = [
+    "WINDOWS_TRANSPARENCY_KEY",
+    "WINDOWS_TRANSPARENCY_VALUE",
+    "ENERGY_SAVER_OVERLAY_GUID",
+    "DEFAULT_POLL_INTERVAL_MS",
+    "DEFAULT_SAFETY_POLL_INTERVAL_MS",
+    "read_windows_transparency",
+    "EnergySaverStatusGUID",
+    "EnergySaverStatus2",
+    "energy_saver_active",
+    "TransparencyEffectsWatcher",
+    "shared_transparency_watcher",
+    "system_transparency_enabled",
+]

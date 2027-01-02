@@ -1,5 +1,10 @@
 <layout direction="v">
     <QSvgWidget init_steps=[{'name': 'load', 'args': [QByteArray(b'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><circle cx="50" cy="50" r="40" fill="blue" /></svg>')]}] FixedWidth=32 FixedHeight=32 />
     <QPushButton name="myButton" Text="123" signals={'clicked': lambda: print('clicked!')} />
+    <bubble::PressableLayout name='my_row'>
+        <QLabel name='hello' Text='123' />
+    </bubble::PressableLayout>
+    <bubble::PressableLayout name='my_row2'>
+    </bubble::PressableLayout>
     <stretch />
 </layout>

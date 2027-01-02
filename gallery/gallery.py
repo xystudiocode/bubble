@@ -1,5 +1,18 @@
-from bubble.QUI import *
-from bubble.navigate import *
+from PySide6.QtCore import (
+    Qt,Signal,QPoint,QObject
+)
+from PySide6.QtGui import (
+    QFont,QColor,QMouseEvent,QImage,
+    QRegion,QResizeEvent
+)
+from PySide6.QtWidgets import (
+    QWidget,QVBoxLayout,QHBoxLayout,
+    QLabel,QScrollArea,QSizePolicy,QFrame,
+    QApplication, QComboBox
+)
+from PySide6.QtSvgWidgets import QSvgWidget
+
+from bubble.navigate import HighLightPanel
 from bubble.uiml import load_layout, register_parser, init_window
 from bubble.i18n import i18nManager
 from bubble.color_manager import (
@@ -11,27 +24,33 @@ from bubble.widgets import (
     EllipsisLabel,
     FlowGrid
 )
-from bubble.icon import FontIcon, IconImage
+from bubble.icon import FontIcon, IconImage, GradientImage
 from bubble.glasskit import FrostStyle
 from bubble.glasskit.config import backdrop
-from bubble.cards import GradientImage, GeneralCard
+from bubble.cards import GeneralCard, GalleryCardTheme
+from bubble.QUI import * # 上面的导入来解决编辑器报错
+
 from bubble import search
 import bubble
 
-from PySide6.QtSvgWidgets import QSvgWidget
 import uiml
 
 from pathlib import Path
-from dataclasses import dataclass, fields
 import os
 import sys
 import json
+from dataclasses import fields as dataclass_fields
+import webbrowser
+import pyperclip
 
-_GALLERY_DIR = str(Path(__file__).resolve().parent)
+# To helpers/ is importable.
+_GALLERY_FILE = str(Path(__file__).resolve())
+_GALLERY_DIR = str(Path(_GALLERY_FILE).parent)
 if _GALLERY_DIR not in sys.path:
     sys.path.insert(0, _GALLERY_DIR)
+from helpers import url
 
-__version__ = '0.2.1.dev1'
+__version__ = '0.2.1.dev3'
 
 backdrop_config = backdrop.normalConfig
 backdrop_config.setItem("card_dark", FrostStyle(
@@ -133,15 +152,24 @@ class LinkCard(GeneralCard):
         self.setAttribute(Qt.WA_StyledBackground, False)
         self.setAttribute(Qt.WA_OpaquePaintEvent, False)
 
-        self.set_theme(
-            {
-                'light_border_default': '#eaeaea',
-                'light_bg_hover': '#ededed',
-                'light_border_hover': '#e6e6e6',
-                'light_bg_pressed': '#e7ebef',
-                'light_border_pressed': '#e2e4e8'
+        default_theme = {
+            'light_border_default': '#eaeaea',
+            'light_bg_hover': '#ededed',
+            'light_border_hover': '#e6e6e6',
+            'light_bg_pressed': '#e7ebef',
+            'light_border_pressed': '#e2e4e8'
+        }
+        if theme is None:
+            overrides = {}
+        elif isinstance(theme, GalleryCardTheme):
+            overrides = {
+                field.name: getattr(theme, field.name)
+                for field in dataclass_fields(theme)
+                if getattr(theme, field.name) is not None
             }
-        )
+        else:
+            overrides = dict(theme)
+        self.set_theme({**default_theme, **overrides})
         self._external = bool(external)
 
         # 图标：贴左边、上边各 ICON_MARGIN。
@@ -612,8 +640,6 @@ class _IconCardLoader(QObject):
 
 def assets(*path):
     path = os.path.join(CWD, 'assets', *path)
-    if not os.path.exists(path):
-        raise FileNotFoundError(f'Path {path} is not exist.')
     return path
 
 def create_version_card(version):
@@ -789,6 +815,7 @@ CWD = Path(__file__).parent.resolve()
 app = QApplication.instance() or QApplication(sys.argv)
 i18n = i18nManager()
 color_manager = ColorModeManager()
+dev_mode = os.path.exists(os.path.join(_GALLERY_DIR, 'IS_CODE')) # Dev mode
 
 with open(assets('langs.json'), 'r', encoding='utf-8') as f:
     langs = f.read()
@@ -804,7 +831,10 @@ reload_githubicon(color_manager.is_dark())
 color_manager.theme_changed.connect(reload_githubicon)
 
 if __name__ == '__main__':
+    url.register('bubblegallery', [f'"{sys.executable}"', f'"{_GALLERY_FILE}"', 'url', '"%1"'] if dev_mode else [f'{_GALLERY_DIR}/gallery.exe', 'url', '"%1"']) # Register URL
+
     window_layout = load_layout(assets('uis/mainWindow.uiml'))
+
     window = init_window(window_layout, color_manager)
     window.show()
     raise SystemExit(app.exec())

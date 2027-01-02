@@ -1,10 +1,44 @@
 <layout direction="v">
     <bubble::contentCard headerIcon="&#xE790;" header="App Theme">
         <rightLayout>
-            <layout direction='v'>
             <QComboBox init_steps=[{'name': 'addItems', 'args': [['Default', 'Dark', 'Light']]}] signals={'currentIndexChanged': change_theme} />
-            </layout>
         </rightLayout>
     </bubble::contentCard>
+    <bubble::Expander header='Bubble UI Gallery' description='© XyStuido 2026. All rights reserved.'>
+        <headerIcon>
+            <QLabel Pixmap=QIcon(assets('icon.png')).pixmap(24, 24) />
+        </headerIcon>
+        <rightLayout>
+            <QLabel style='DescriptionText' Text=__version__ />
+        </rightLayout>
+        <ExpandedLayouts>
+            <ExpandedItem pressed=lambda: pyperclip.copy('git clone https://github.com/xystudiocode/bubble') >
+                <QLabel args=['To clone this repositry'] />
+                <layout direction='h' Spacing=16>
+                    <stretch />
+                    <QLabel Text='git clone https://github.com/xystudiocode/bubble' style='CodeText' />
+                    <bubble::fonticon glyph='&#xE8C8;' />
+                </layout>
+            </ExpandedItem>
+            <ExpandedItem pressed=lambda: webbrowser.open('https://github.com/xystudiocode/bubble/issues/new/choose') >
+                <QLabel args=['File a feature request or bug report'] />
+                <bubble::fonticon glyph='&#xE8A7;' />
+            </ExpandedItem>
+            <layout direction='v' Spacing=16 ContentsMargins=(60, 12, 0, 12)>
+                <QLabel Text='Dependencies & references' />
+                <layout direction='v' Spacing=4>
+                    <QPushButton 
+                        SizePolicy=(QSizePolicy.Fixed, QSizePolicy.Fixed)
+                        style="accent-fore noBg" 
+                        Text="Bubble UI" 
+                        signals={'clicked': lambda: webbrowser.open('https://github.com/xystudiocode/bubble/')}
+                    />
+                </layout>
+            </layout>
+            <layout direction='v' Spacing=16 ContentsMargins=(60, 12, 0, 12)>
+                <QLabel WordWrap=True Text='THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.' />
+            </layout>
+        </ExpandedLayouts>
+    </bubble::Expander>
     <stretch />
 </layout>

@@ -33,7 +33,7 @@ def gallery(app):
     """按文件加载 gallery/main.py（和真实 Gallery 入口一致）。"""
     global _GALLERY
     if _GALLERY is None:
-        path = Path(__file__).resolve().parents[1] / "gallery" / "main.py"
+        path = Path(__file__).resolve().parents[1] / "gallery" / "gallery.py"
         spec = importlib.util.spec_from_file_location(
             "bubble_gallery_main_hero_test", path
         )
@@ -81,7 +81,7 @@ def _device_pixel(image, x, y):
 @pytest.fixture
 def hero(gallery):
     widget = gallery.GradientImage(image=_split_pixmap())
-    widget.resize(300, gallery.GradientImage.HEIGHT)
+    widget.resize(300, widget.height())
     widget.show()
     QTest.qWait(10)
     try:
@@ -96,7 +96,7 @@ def test_layout_and_image_layers_each_fill_the_widget(gallery, app):
     layout = QVBoxLayout()
     layout.setContentsMargins(36, 50, 0, 0)
     hero = gallery.GradientImage(layout=layout, image=_pixmap())
-    hero.resize(300, gallery.GradientImage.HEIGHT)
+    hero.resize(300, hero.height())
     hero.show()
     try:
         QTest.qWait(10)
@@ -126,11 +126,11 @@ def test_image_scales_by_width_and_clips_the_bottom(hero):
 
 
 def test_image_fade_follows_the_background_line_by_default(gallery, app):
-    # 浅色默认 stop=90，深色默认 stop=95；图片默认跟随同一套数值。
-    hero = gallery.GradientImage()
+    # 新版亮 / 暗背景共用一个 stop；图片初始渐变线与构造时的 stop 一致。
+    hero = gallery.GradientImage(stop=80)
     try:
-        assert hero.image_fade(False) == (90.0, 100.0)
-        assert hero.image_fade(True) == (95.0, 100.0)
+        assert hero.image_fade(False) == (80.0, 100.0)
+        assert hero.image_fade(True) == (80.0, 100.0)
     finally:
         hero.deleteLater()
 
@@ -142,12 +142,12 @@ def test_image_fade_rows_drop_alpha_linearly(hero):
 
     # 渐变线以上完全不透明。
     assert _device_pixel(image, 150, 100).alpha() == 255
-    # 50% → 100% 之间逐行衰减：50% 处约 50% alpha。
-    middle = _device_pixel(image, 150, 255).alpha()
+    # 50% → 100% 之间逐行衰减：75% 高度处约 50% alpha。
+    middle = _device_pixel(image, 150, int(hero.height() * 0.75)).alpha()
     assert 100 <= middle <= 155
-    assert _device_pixel(image, 150, 300).alpha() < middle
+    assert _device_pixel(image, 150, int(hero.height() * 0.9)).alpha() < middle
     # 控件底边已完全透明。
-    assert _device_pixel(image, 150, 339).alpha() <= 8
+    assert _device_pixel(image, 150, hero.height() - 1).alpha() <= 8
 
 
 def test_image_fade_is_correct_on_hidpi(hero):
@@ -179,9 +179,9 @@ def test_removing_the_image_hides_the_layer_but_keeps_the_gradient(gallery, app)
     old_dark = gallery.color_manager.is_dark()
     gallery.color_manager.set_dark(False)
     hero = gallery.GradientImage(
-        image=_pixmap(), light_start='#336699', light_stop=100
+        image=_pixmap(), light_start_color='#336699', stop=100
     )
-    hero.resize(200, gallery.GradientImage.HEIGHT)
+    hero.resize(200, hero.height())
     hero.show()
     try:
         QTest.qWait(10)

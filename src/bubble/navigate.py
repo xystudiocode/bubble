@@ -31,6 +31,30 @@ Windows 11 风格自定义标题栏（保留 Windows 原生视觉效果）。
 
 from __future__ import annotations
 
+from PySide6.QtCore import (
+    QAbstractAnimation,QEasingCurve,
+    QEvent,QObject,QPoint,QPointF,
+    QPropertyAnimation,QParallelAnimationGroup,
+    QRect,QRectF,
+    QSize,Qt,QTimer,QVariantAnimation,
+    Property,Signal,QElapsedTimer
+)
+from PySide6.QtGui import (
+    QColor,QFont,QFontMetrics,QFontMetricsF,
+    QImage,QPainter,QPainterPath,QPen,
+    QGuiApplication,QCursor,QIcon
+)
+from PySide6.QtWidgets import (
+    QAbstractButton,QAbstractScrollArea,
+    QAbstractSlider,QAbstractSpinBox,
+    QApplication,QComboBox,
+    QFrame,QGraphicsOpacityEffect,
+    QLabel,QLayout,QLineEdit,
+    QScrollArea,QScrollBar,QSizePolicy,
+    QTabBar,QVBoxLayout,QWidget,QHBoxLayout,
+    QMainWindow
+)
+
 import math
 import sys
 import time
@@ -42,55 +66,6 @@ import shiboken6
 
 from .icon import FontIcon, _FONT_FAMILIES
 from .i18n import i18nManager
-
-from PySide6.QtCore import (
-    QAbstractAnimation,
-    QEasingCurve,
-    QEvent,
-    QObject,
-    QPoint,
-    QPointF,
-    QPropertyAnimation,
-    QParallelAnimationGroup,
-    QRect,
-    QRectF,
-    QSize,
-    Qt,
-    QTimer,
-    QVariantAnimation,
-    Property,
-    Signal,
-)
-from PySide6.QtGui import (
-    QColor,
-    QFont,
-    QFontMetrics,
-    QFontMetricsF,
-    QImage,
-    QPainter,
-    QPainterPath,
-    QPen,
-    QPixmap,
-)
-from PySide6.QtWidgets import (
-    QAbstractButton,
-    QAbstractScrollArea,
-    QAbstractSlider,
-    QAbstractSpinBox,
-    QApplication,
-    QComboBox,
-    QFrame,
-    QGraphicsOpacityEffect,
-    QLabel,
-    QLayout,
-    QLineEdit,
-    QScrollArea,
-    QScrollBar,
-    QSizePolicy,
-    QTabBar,
-    QVBoxLayout,
-    QWidget,
-)
 
 from typing import TYPE_CHECKING
 
@@ -107,19 +82,71 @@ from .glasskit import (
 from .glasskit import config as glass_config
 from .glasskit.glass import GlassBackdrop, GlassWindowBase
 from .glasskit.config import backdrop
+from .glasskit.config import _normal
 
 if TYPE_CHECKING:
     from .color_manager import ColorModeManager
-
-from PySide6.QtWidgets import *
-from PySide6.QtCore import *
-from PySide6.QtGui import *
 
 import ctypes
 import ctypes.wintypes as wt
 
 import traceback
 
+if not _normal.hasItem('flyout'):
+    #: 导航 flyout 玻璃（圆角 4px）。
+    _normal.addItem("flyout_dark", FrostStyle(
+        tint="#2e2e2e",
+        opacity=58,
+        blur=40,
+        frost=18,
+        noise=6,
+        sheen=14,
+        saturation=95,
+        brightness=105,
+        border=24,
+        radius=4,
+        vignette=6,
+    ))
+    _normal.addItem("flyout_light", FrostStyle(
+        tint="#f3f3f3",
+        opacity=58,
+        blur=40,
+        frost=18,
+        noise=6,
+        sheen=14,
+        saturation=95,
+        brightness=105,
+        border=24,
+        radius=4,
+        vignette=6,
+    ))
+    #: 折叠项子菜单 flyout 玻璃。
+    _normal.addItem("flyout_fold_dark", FrostStyle(
+        tint="#202020",
+        opacity=65,
+        blur=30,
+        frost=4,
+        noise=2,
+        sheen=3,
+        saturation=95,
+        brightness=105,
+        border=24,
+        radius=4,
+        vignette=6,
+    ))
+    _normal.addItem("flyout_fold_light", FrostStyle(
+        tint="#f3f3f3",
+        opacity=65,
+        blur=30,
+        frost=4,
+        noise=2,
+        sheen=3,
+        saturation=95,
+        brightness=105,
+        border=24,
+        radius=4,
+        vignette=6,
+    ))
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -2544,229 +2571,6 @@ class _ContentHost(QWidget):
             page.setGeometry(0, 0, self.width(), self.height())
         if self._current is not None:
             self._current.move(0, 0)
-
-
-class HighLightPanel(QWidget):
-    """内容卡片：默认透明，让窗口背板的玻璃透出。
-
-    经过 ``TitleBar.initNavigationView()`` 集成后，卡片会开启玻璃叠层和左上
-    圆角：先在圆角切掉的那一小块里绘制和侧边栏一致的玻璃，再在圆角路径内
-    叠加 ``bg`` item 的卡片玻璃。这样左上圆角外侧和侧边栏
-    像素连续（获得焦点、节能模式都一致），圆角不会因为两侧颜色相近而变成
-    直角。``bg_color`` 仍可作为额外纯色叠层（QSS: ``qproperty-bg_color``）。
-    """
-
-    BG = QColor("#272727")
-    RADIUS = 16
-    PADDING = 0
-
-    def __init__(self, parent=None, navigation=None):
-        super().__init__(parent)
-        self._nav = navigation
-        self._bg_color = QColor(0, 0, 0, 0)
-        self._radius = self.RADIUS
-        self._corner_enabled = False
-        self._glass_enabled = False
-        self._glass_style = _background_glass()
-        #: 左上圆角外侧补的玻璃：和侧边栏 ``_Pane`` 使用同一材质。
-        self._corner_glass_style = _sidebar_glass()
-        #: 是否在圆角外侧补一层侧边栏玻璃。窗口级玻璃（整窗背板已经是
-        #: sidebar item）时关掉：圆角缺口直接透出窗口背板即可。
-        self._corner_patch = True
-        self.setAutoFillBackground(False)
-        self._layout = QVBoxLayout(self)
-        self._base_top = self.PADDING
-        self._layout.setContentsMargins(
-            self.PADDING, self._base_top, self.PADDING, self.PADDING - 3
-        )
-        self._layout.setSpacing(0)
-        self._content_host = _ContentHost(self)
-        self._layout.addWidget(self._content_host, 1)
-
-    def enable_titlebar_corner(self, color=None) -> None:
-        """由 TitleBar 集成调用：启用玻璃叠层与左上圆角。"""
-        changed = False
-        if not self._glass_enabled:
-            self._glass_enabled = True
-            changed = True
-        if not self._corner_enabled:
-            self._corner_enabled = True
-            changed = True
-        if color is not None:
-            color = color if isinstance(color, QColor) else QColor(color)
-            if color != self._bg_color:
-                self._bg_color = color
-                changed = True
-        if changed:
-            self.update()
-
-    def corner_enabled(self) -> bool:
-        return self._corner_enabled
-
-    def glass_enabled(self) -> bool:
-        return self._glass_enabled
-
-    def set_glass_style(self, style) -> None:
-        if style is None or style is self._glass_style:
-            return
-        self._glass_style = style
-        self.update()
-
-    def corner_glass_style(self):
-        """左上圆角外侧使用的“侧边栏玻璃”材质。"""
-        return self._corner_glass_style
-
-    def set_corner_glass_style(self, style) -> None:
-        style = _sidebar_glass() if style is None else style
-        if style is self._corner_glass_style:
-            return
-        self._corner_glass_style = style
-        self.update()
-
-    def corner_patch(self) -> bool:
-        """圆角外侧是否补一层侧边栏玻璃（窗口级玻璃时为 False）。"""
-        return self._corner_patch
-
-    def set_corner_patch(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        if enabled == self._corner_patch:
-            return
-        self._corner_patch = enabled
-        self.update()
-
-    def set_top_clearance(self, clearance: int) -> None:
-        """为 Hide 模式下浮在内容上的顶栏预留空间。"""
-        top = self._base_top + max(0, int(clearance))
-        margins = self._layout.contentsMargins()
-        if margins.top() != top:
-            self._layout.setContentsMargins(
-                margins.left(), top, margins.right(), margins.bottom()
-            )
-            self._layout.activate()
-
-    def content_host(self) -> _ContentHost:
-        return self._content_host
-
-    def get_bg_color(self) -> QColor:
-        return self._bg_color
-
-    def set_bg_color(self, color):
-        color = QColor(color)
-        if color != self._bg_color:
-            self._bg_color = color
-            self.update()
-
-    bg_color = Property(QColor, get_bg_color, set_bg_color)
-
-    def get_corner_radius(self) -> int:
-        return self._radius
-
-    def set_corner_radius(self, value):
-        value = max(0, int(value))
-        if value != self._radius:
-            self._radius = value
-            self.update()
-
-    cornerRadius = Property(int, get_corner_radius, set_corner_radius)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-
-        # 铺满卡片自己的矩形（不再内缩 0.5px）：内缩会留出半像素缝，窗口背板的
-        # 1px 描边 / 玻璃顶边高光就从这条缝里漏出来，在内容区顶上形成一条亮线。
-        rect = QRectF(self.rect())
-        radius = self._radius if self._corner_enabled else 0
-        r = min(radius, rect.width() / 2, rect.height() / 2)
-
-        path = QPainterPath()
-        # 从左上圆角的“下端”开始，顺时针走一圈
-        path.moveTo(rect.left(), rect.top() + r)
-        path.lineTo(rect.left(), rect.bottom())    # 左下角：直角
-        path.lineTo(rect.right(), rect.bottom())   # 右下角：直角
-        path.lineTo(rect.right(), rect.top())      # 右上角：直角
-        path.lineTo(rect.left() + r, rect.top())   # 走到左上圆角的起点
-
-        # 左上角圆弧：外接矩形 (left, top, 2r, 2r)
-        # Qt 角度以 3 点钟方向为 0°，逆时针为正
-        # 90° = 顶部，扫 90° 到 180° = 左侧
-        path.arcTo(rect.left(), rect.top(), 2 * r, 2 * r, 90, 90)
-        path.closeSubpath()
-
-        if self._glass_enabled:
-            self._paint_glass(painter, rect, path, r)
-        if self._bg_color.alpha() > 0:
-            painter.fillPath(path, self._bg_color)
-
-        painter.end()
-
-    def _paint_glass(self, painter: QPainter, rect: QRectF, path: QPainterPath,
-                     radius: float) -> None:
-        """绘制卡片玻璃：圆角外侧补侧边栏玻璃，圆角内侧画卡片玻璃。"""
-        style = self._glass_style
-        backdrop = getattr(self._nav, "backdrop", None)
-        painter.save()
-        try:
-            if radius > 0 and self._corner_patch:
-                self._paint_corner_glass(painter, rect, path, radius, backdrop)
-            painter.setClipPath(path)
-            if backdrop is not None and self.isVisible():
-                if backdrop.energy.active:
-                    painter.fillRect(rect, opaque_tint(style))
-                else:
-                    global_rect = QRect(self.mapToGlobal(QPoint(0, 0)),
-                                        self.size())
-                    # clip=False：保留上面的圆角裁剪，否则玻璃叠层会用完整矩形
-                    # 覆盖裁剪区域，把左上圆角重新涂成直角。
-                    backdrop.paint_material(painter, rect, global_rect, style,
-                                            clip=False)
-            else:
-                paint_frost_overlay(painter, rect, style, radius=0,
-                                    border=False, clip=False)
-        finally:
-            painter.restore()
-
-    def _paint_corner_glass(self, painter: QPainter, rect: QRectF,
-                            path: QPainterPath, radius: float, backdrop) -> None:
-        """在左上圆角切掉的区域里补一层与侧边栏相同的玻璃。
-
-        圆角外侧本来只透出窗口背板玻璃，获得焦点（实时采样）后那一小块和卡片
-        玻璃颜色几乎一样，圆角看上去就成了直角；补上与 ``_Pane`` 相同的材质后，
-        圆角外侧始终和侧边栏像素连续。节能（失焦）模式下同样使用侧边栏材质的
-        节能色（``energy_tint``，未单独指定时即 ``tint``）纯色。
-
-        只采样圆角所在的一小块：整张卡片再模糊一次会让侧栏动画每帧成本翻倍，
-        而玻璃模糊本来就是低频的，局部采样在视觉上和整卡采样等价。
-        """
-        style = self._corner_glass_style
-        # 卡片矩形减去卡片路径 = 左上圆角切掉的那一小块。
-        gap = QPainterPath()
-        gap.setFillRule(Qt.OddEvenFill)
-        gap.addRect(rect)
-        gap.addPath(path)
-        side = min(rect.width(), rect.height(),
-                   max(24.0, float(radius) * 4.0))
-        sample = QRectF(rect.left(), rect.top(), side, side)
-        painter.save()
-        try:
-            painter.setClipPath(gap)
-            painter.setClipRect(sample, Qt.IntersectClip)
-            if backdrop is not None and self.isVisible():
-                if backdrop.energy.active:
-                    painter.fillRect(sample, opaque_tint(style))
-                else:
-                    global_rect = QRect(
-                        self.mapToGlobal(sample.topLeft().toPoint()),
-                        sample.size().toSize())
-                    # 和侧边栏保持一致：不要顶边高光。
-                    backdrop.paint_material(painter, sample, global_rect, style,
-                                            clip=False, lip=False)
-            else:
-                paint_frost_overlay(painter, sample, style, radius=0,
-                                    border=False, clip=False, lip=False)
-        finally:
-            painter.restore()
-
 
 # ---------------------------------------------------------------------------
 # 侧边栏 / 根画布 / 顶栏
@@ -5486,6 +5290,313 @@ class NavigationView(GlassWindowBase):
         self._root.stop_animation()
         super().closeEvent(event)
 
+class HighLightPanel(QWidget):
+    """内容卡片：默认透明，让窗口背板的玻璃透出。
+
+    经过 ``TitleBar.initNavigationView()`` 集成后，卡片会开启玻璃叠层和左上
+    圆角：先在圆角切掉的那一小块里绘制和侧边栏一致的玻璃，再在圆角路径内
+    叠加 ``bg`` item 的卡片玻璃。这样左上圆角外侧和侧边栏
+    像素连续（获得焦点、节能模式都一致），圆角不会因为两侧颜色相近而变成
+    直角。``bg_color`` 仍可作为额外纯色叠层（QSS: ``qproperty-bg_color``）。
+    """
+
+    BG = QColor("#272727")
+    RADIUS = 16
+    PADDING = 0
+    BORDER_COLOR = QColor("#5c5c5c")
+    BORDER_WIDTH = 2
+
+    def __init__(self, parent=None, navigation=None):
+        super().__init__(parent)
+        self._nav = navigation
+        self._bg_color = QColor(0, 0, 0, 0)
+        self._radius = self.RADIUS
+        self._corner_enabled = False
+        self._glass_enabled = False
+        self._glass_style = _background_glass()
+        #: 左上圆角外侧补的玻璃：和侧边栏 ``_Pane`` 使用同一材质。
+        self._corner_glass_style = _sidebar_glass()
+        #: 是否在圆角外侧补一层侧边栏玻璃。窗口级玻璃（整窗背板已经是
+        #: sidebar item）时关掉：圆角缺口直接透出窗口背板即可。
+        self._corner_patch = True
+        #: 描边开关 / 颜色 / 线宽（默认关闭，不改变原有外观）。
+        self._border_enabled = False
+        self._border_color = QColor(self.BORDER_COLOR)
+        self._border_width = self.BORDER_WIDTH
+        self.setAutoFillBackground(False)
+        self._layout = QVBoxLayout(self)
+        self._base_top = self.PADDING
+        self._layout.setContentsMargins(
+            self.PADDING, self._base_top, self.PADDING, self.PADDING - 3
+        )
+        self._layout.setSpacing(0)
+        self._content_host = _ContentHost(self)
+        self._layout.addWidget(self._content_host, 1)
+
+    def enable_titlebar_corner(self, color=None) -> None:
+        """由 TitleBar 集成调用：启用玻璃叠层与左上圆角。"""
+        changed = False
+        if not self._glass_enabled:
+            self._glass_enabled = True
+            changed = True
+        if not self._corner_enabled:
+            self._corner_enabled = True
+            changed = True
+        if color is not None:
+            color = color if isinstance(color, QColor) else QColor(color)
+            if color != self._bg_color:
+                self._bg_color = color
+                changed = True
+        if changed:
+            self.update()
+
+    def corner_enabled(self) -> bool:
+        return self._corner_enabled
+
+    def glass_enabled(self) -> bool:
+        return self._glass_enabled
+
+    def set_glass_style(self, style) -> None:
+        if style is None or style is self._glass_style:
+            return
+        self._glass_style = style
+        self.update()
+
+    def corner_glass_style(self):
+        """左上圆角外侧使用的“侧边栏玻璃”材质。"""
+        return self._corner_glass_style
+
+    def set_corner_glass_style(self, style) -> None:
+        style = _sidebar_glass() if style is None else style
+        if style is self._corner_glass_style:
+            return
+        self._corner_glass_style = style
+        self.update()
+
+    def corner_patch(self) -> bool:
+        """圆角外侧是否补一层侧边栏玻璃（窗口级玻璃时为 False）。"""
+        return self._corner_patch
+
+    def set_corner_patch(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self._corner_patch:
+            return
+        self._corner_patch = enabled
+        self.update()
+
+    # ------------------------------------------------------------------
+    # 描边
+    # ------------------------------------------------------------------
+
+    def is_border_enabled(self) -> bool:
+        """是否绘制卡片描边（默认关闭）。"""
+        return self._border_enabled
+
+    def set_border_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled != self._border_enabled:
+            self._border_enabled = enabled
+            self.update()
+
+    borderEnabled = Property(bool, is_border_enabled, set_border_enabled)
+
+    def get_border_color(self) -> QColor:
+        return self._border_color
+
+    def set_border_color(self, color) -> None:
+        color = color if isinstance(color, QColor) else QColor(color)
+        if color != self._border_color:
+            self._border_color = color
+            self.update()
+
+    borderColor = Property(QColor, get_border_color, set_border_color)
+
+    def get_border_width(self) -> int:
+        return self._border_width
+
+    def set_border_width(self, value) -> None:
+        value = max(0, int(value))
+        if value != self._border_width:
+            self._border_width = value
+            self.update()
+
+    borderWidth = Property(int, get_border_width, set_border_width)
+
+    def set_top_clearance(self, clearance: int) -> None:
+        """为 Hide 模式下浮在内容上的顶栏预留空间。"""
+        top = self._base_top + max(0, int(clearance))
+        margins = self._layout.contentsMargins()
+        if margins.top() != top:
+            self._layout.setContentsMargins(
+                margins.left(), top, margins.right(), margins.bottom()
+            )
+            self._layout.activate()
+
+    def content_host(self) -> _ContentHost:
+        return self._content_host
+
+    def get_bg_color(self) -> QColor:
+        return self._bg_color
+
+    def set_bg_color(self, color):
+        color = QColor(color)
+        if color != self._bg_color:
+            self._bg_color = color
+            self.update()
+
+    bg_color = Property(QColor, get_bg_color, set_bg_color)
+
+    def get_corner_radius(self) -> int:
+        return self._radius
+
+    def set_corner_radius(self, value):
+        value = max(0, int(value))
+        if value != self._radius:
+            self._radius = value
+            self.update()
+
+    cornerRadius = Property(int, get_corner_radius, set_corner_radius)
+
+    # ------------------------------------------------------------------
+    # 绘制
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _build_path(rect: QRectF, radius: float) -> QPainterPath:
+        """构造卡片轮廓：只有左上角是圆角，其余三个角为直角。"""
+        r = min(radius, rect.width() / 2, rect.height() / 2)
+        path = QPainterPath()
+        # 从左上圆角的“下端”开始，顺时针走一圈
+        path.moveTo(rect.left(), rect.top() + r)
+        path.lineTo(rect.left(), rect.bottom())    # 左下角：直角
+        path.lineTo(rect.right(), rect.bottom())   # 右下角：直角
+        path.lineTo(rect.right(), rect.top())      # 右上角：直角
+        path.lineTo(rect.left() + r, rect.top())   # 走到左上圆角的起点
+
+        # 左上角圆弧：外接矩形 (left, top, 2r, 2r)
+        # Qt 角度以 3 点钟方向为 0°，逆时针为正
+        # 90° = 顶部，扫 90° 到 180° = 左侧
+        path.arcTo(rect.left(), rect.top(), 2 * r, 2 * r, 90, 90)
+        path.closeSubpath()
+        return path
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+
+        # 铺满卡片自己的矩形（不再内缩 0.5px）：内缩会留出半像素缝，窗口背板的
+        # 1px 描边 / 玻璃顶边高光就从这条缝里漏出来，在内容区顶上形成一条亮线。
+        rect = QRectF(self.rect())
+        radius = float(self._radius if self._corner_enabled else 0)
+        r = min(radius, rect.width() / 2, rect.height() / 2)
+        path = self._build_path(rect, r)
+
+        if self._glass_enabled:
+            self._paint_glass(painter, rect, path, r)
+        if self._bg_color.alpha() > 0:
+            painter.fillPath(path, self._bg_color)
+        self._paint_border(painter, rect, r)
+
+        painter.end()
+
+    def _paint_border(self, painter: QPainter, rect: QRectF,
+                      radius: float) -> None:
+        """沿卡片轮廓描边。
+
+        路径内缩半个线宽后再描边：直接沿 ``rect`` 描边会有半个线宽落在控件
+        之外被裁掉，1px 的描边视觉上只剩半像素、颜色发虚。
+        """
+        if not self._border_enabled or self._border_width <= 0:
+            return
+
+        width = float(self._border_width)
+        inner = rect.adjusted(width / 2, width / 2, -width / 2, -width / 2)
+        if inner.width() <= 0 or inner.height() <= 0:
+            return
+
+        # 圆角半径同步内缩，保证描边与卡片轮廓同心。
+        inner_radius = max(0.0, radius - width / 2)
+        border_path = self._build_path(inner, inner_radius)
+
+        pen = QPen(self._border_color)
+        pen.setWidthF(width)
+        pen.setJoinStyle(Qt.MiterJoin)
+        pen.setCapStyle(Qt.FlatCap)
+
+        painter.save()
+        try:
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawPath(border_path)
+        finally:
+            painter.restore()
+
+    def _paint_glass(self, painter: QPainter, rect: QRectF, path: QPainterPath,
+                     radius: float) -> None:
+        """绘制卡片玻璃：圆角外侧补侧边栏玻璃，圆角内侧画卡片玻璃。"""
+        style = self._glass_style
+        backdrop = getattr(self._nav, "backdrop", None)
+        painter.save()
+        try:
+            if radius > 0 and self._corner_patch:
+                self._paint_corner_glass(painter, rect, path, radius, backdrop)
+            painter.setClipPath(path)
+            if backdrop is not None and self.isVisible():
+                if backdrop.energy.active:
+                    painter.fillRect(rect, opaque_tint(style))
+                else:
+                    global_rect = QRect(self.mapToGlobal(QPoint(0, 0)),
+                                        self.size())
+                    # clip=False：保留上面的圆角裁剪，否则玻璃叠层会用完整矩形
+                    # 覆盖裁剪区域，把左上圆角重新涂成直角。
+                    backdrop.paint_material(painter, rect, global_rect, style,
+                                            clip=False)
+            else:
+                paint_frost_overlay(painter, rect, style, radius=0,
+                                    border=False, clip=False)
+        finally:
+            painter.restore()
+
+    def _paint_corner_glass(self, painter: QPainter, rect: QRectF,
+                            path: QPainterPath, radius: float, backdrop) -> None:
+        """在左上圆角切掉的区域里补一层与侧边栏相同的玻璃。
+
+        圆角外侧本来只透出窗口背板玻璃，获得焦点（实时采样）后那一小块和卡片
+        玻璃颜色几乎一样，圆角看上去就成了直角；补上与 ``_Pane`` 相同的材质后，
+        圆角外侧始终和侧边栏像素连续。节能（失焦）模式下同样使用侧边栏材质的
+        节能色（``energy_tint``，未单独指定时即 ``tint``）纯色。
+
+        只采样圆角所在的一小块：整张卡片再模糊一次会让侧栏动画每帧成本翻倍，
+        而玻璃模糊本来就是低频的，局部采样在视觉上和整卡采样等价。
+        """
+        style = self._corner_glass_style
+        # 卡片矩形减去卡片路径 = 左上圆角切掉的那一小块。
+        gap = QPainterPath()
+        gap.setFillRule(Qt.OddEvenFill)
+        gap.addRect(rect)
+        gap.addPath(path)
+        side = min(rect.width(), rect.height(),
+                   max(24.0, float(radius) * 4.0))
+        sample = QRectF(rect.left(), rect.top(), side, side)
+        painter.save()
+        try:
+            painter.setClipPath(gap)
+            painter.setClipRect(sample, Qt.IntersectClip)
+            if backdrop is not None and self.isVisible():
+                if backdrop.energy.active:
+                    painter.fillRect(sample, opaque_tint(style))
+                else:
+                    global_rect = QRect(
+                        self.mapToGlobal(sample.topLeft().toPoint()),
+                        sample.size().toSize())
+                    # 和侧边栏保持一致：不要顶边高光。
+                    backdrop.paint_material(painter, sample, global_rect, style,
+                                            clip=False, lip=False)
+            else:
+                paint_frost_overlay(painter, sample, style, radius=0,
+                                    border=False, clip=False, lip=False)
+        finally:
+            painter.restore()
 
 __all__ = [
     "NavigationView",
@@ -5494,13 +5605,11 @@ __all__ = [
     "PaneStateEnum",
     "PaneShowInlineEnum",
     "apply_glass_theme",
-    "HighLightPanel",
     "HoverToolTip",
-    # 模块文档里推荐的两种宿主窗口；缺少它们时
-    # ``from bubble.navigate import *`` 会拿不到，照文档写会 NameError。
     "TitleBarWindow",
     "TitleBarMainWindow",
     "TitleBar",
+    "BubbleWindow"
 ]
 
 
@@ -9201,7 +9310,12 @@ class BubbleWindow(TitleBarWindow):
     def initNavigationView(self, move_button: bool=True):
         self.title_bar.initNavigationView(self.nav, move_button)
 
+    def initManager(self, color_managr: ColorModeManager):
+        self._manager = color_managr
+        self._manager.theme_changed.connect(self._on_theme_changed)
+
     def _on_theme_changed(self, dark: bool) -> None:
+        self.set_dark(bool(dark))
         self._apply_color_theme()
 
     def _apply_color_theme(self) -> None:

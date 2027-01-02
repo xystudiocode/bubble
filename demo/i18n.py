@@ -9,9 +9,14 @@
 ``i18n.select_section``，文本自动刷新。
 """
 
+from PySide6.QtWidgets import (
+    QApplication,QLabel,QVBoxLayout,
+    QComboBox
+)
+import sys
+
 import uiml
 from bubble.uiml import register_parser
-from bubble.QUI import *
 from bubble.navigate import *
 from bubble.i18n import i18nManager
 
